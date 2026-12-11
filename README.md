@@ -366,10 +366,19 @@ In **Configuration → Application settings**, add these settings. The names mus
 | `azure_endpoint` | Azure Vision endpoint URL |
 | `azure_key` | Azure Vision key |
 | `DATABASE_URL` | Supabase PostgreSQL connection string, including the database password |
+| `TRANSACTIONS_TABLE` | Receipt insert table. The default is `transactions_live`. |
 
 Use the App Service application settings for credentials; do not commit `.env` to GitHub. For Supabase, open your project, select **Connect**, choose **Session pooler**, copy its connection string, replace `[YOUR-DATABASE-PASSWORD]` with the URL-encoded database password, and store the result as `DATABASE_URL`. Session pooler is reachable from IPv4-only hosts such as many managed app environments. The application requires TLS and will connect with `sslmode=require`.
 
 The existing `transactions_live` table must be created in the Supabase database before sending receipt uploads.
+
+## Development environment
+
+Use a separate development App Service and a development database with development-only credentials. In the development App Service, configure `DATABASE_URL` for the development database and set `TRANSACTIONS_TABLE=public.transactions_dev`. Create the development table with the receipt columns used by `transactions_live` before testing uploads.
+
+The `dev` branch deploys through the `development` GitHub Actions environment. Configure that environment with `DEV_AZURE_WEBAPP_NAME` and `DEV_AZURE_WEBAPP_PUBLISH_PROFILE` for the development App Service.
+
+For local development, set `api_key`, `azure_endpoint`, `azure_key`, `DATABASE_URL`, and `TRANSACTIONS_TABLE=public.transactions_dev` in the Git-ignored `.env`. Use a development PostgreSQL server that accepts TLS. Restart the local API after changing `.env`.
 
 ## Connect the GitHub branch
 

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import os
+import re
 
 from dotenv import load_dotenv
 
@@ -14,6 +15,7 @@ class Settings:
     azure_endpoint: str | None = os.getenv("azure_endpoint")
     azure_key: str | None = os.getenv("azure_key")
     database_url: str | None = os.getenv("DATABASE_URL")
+    transactions_table: str = os.getenv("TRANSACTIONS_TABLE", "transactions_live")
     ocr_poll_timeout_seconds: int = int(os.getenv("OCR_POLL_TIMEOUT_SECONDS", "30"))
     ocr_request_timeout_seconds: int = int(os.getenv("OCR_REQUEST_TIMEOUT_SECONDS", "10"))
     max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
@@ -32,6 +34,16 @@ class Settings:
         if not self.database_url:
             raise RuntimeError("DATABASE_URL is not configured")
         return self.database_url
+
+    def require_transactions_table(self) -> tuple[str, ...]:
+        parts = tuple(self.transactions_table.split("."))
+        if len(parts) not in (1, 2) or any(
+            not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", part) for part in parts
+        ):
+            raise RuntimeError(
+                "TRANSACTIONS_TABLE must be a table name, optionally schema-qualified"
+            )
+        return parts
 
 
 settings = Settings()

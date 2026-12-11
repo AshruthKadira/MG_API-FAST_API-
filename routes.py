@@ -3,6 +3,7 @@ import logging
 import secrets
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from psycopg2 import sql
 from starlette.datastructures import UploadFile
 
 from .config import settings
@@ -115,8 +116,8 @@ async def extract_receipt(request: Request):
         with get_connection() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    """
-                    INSERT INTO transactions_live (
+                    sql.SQL("""
+                    INSERT INTO {} (
                         date_of_transaction, receiver_name, receiver_bank,
                         message, transaction_number, sent_from, utr,
                         receiver_phone_number, amount, upi_method, confidence, created_at
@@ -125,7 +126,7 @@ async def extract_receipt(request: Request):
                         %(message)s, %(transaction_number)s, %(sent_from)s, %(utr)s,
                         %(receiver_phone_number)s, %(amount)s, %(upi_method)s, %(confidence)s, %(created_at)s
                     )
-                    """,
+                    """).format(sql.Identifier(*settings.require_transactions_table())),
                     normalized_tx,
                 )
 
