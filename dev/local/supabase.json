@@ -1,0 +1,23 @@
+{
+  "project_id": "mahendra-local",
+  "api": {"port": 55321, "schemas": [], "extra_search_path": ["public", "extensions"]},
+  "db": {
+    "port": 55322,
+    "shadow_port": 55320,
+    "major_version": 17,
+    "seed": {"enabled": false}
+  },
+  "realtime": {"enabled": false},
+  "studio": {"enabled": false},
+  "local_smtp": {"enabled": true, "port": 55324},
+  "storage": {"enabled": false},
+  "auth": {
+    "enabled": true,
+    "site_url": "http://127.0.0.1:8010",
+    "additional_redirect_urls": ["http://127.0.0.1:8010/reset-password"],
+    "signing_keys_path": "./signing_keys.json",
+    "enable_signup": false
+  },
+  "edge_runtime": {"enabled": false},
+  "analytics": {"enabled": false}
+}
