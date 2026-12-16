@@ -650,6 +650,10 @@ Live sign-in opens the Home Dashboard with the Stitch workspace navigation and b
 
 Desktop-first, mobile-friendly operations application. Use simple UI for the owner, searchable selectors and verified aliases. Maintain an operational home dashboard rather than replicating Power BI.
 
+The live operations and directory screens use a shared Material Symbols directive for labeled actions, search and filters, the project map link, and ledger direction and review states. Icons supplement the visible labels and are hidden from assistive technology. Transaction arrows follow the Home Dashboard convention, and the context badges distinguish pending, partial and complete records.
+
+The signed-in workspace provides quiet browser-generated feedback for navigation and tab switches and for icon actions. Sound starts on user interaction, and the header toggle persists the preference in the current browser. Disabled controls and reselecting the active tab are silent.
+
 | Module | Core functionality |
 |---|---|
 | Login and settings | Supabase Auth, role-aware navigation, secure session handling |
@@ -736,7 +740,13 @@ Set `TRANSACTIONS_TABLE=public.transactions_live` in the production Azure App Se
 
 Hosted status observed on 2026-12-15. The `mahendra-os` frontend App Service had a successful GitHub deployment and returned Azure's `403 Site Disabled` even after the owner reported starting it. Inspect **Properties → Site status** for Azure's reason and check the App Service plan quotas and subscription state if the site remains disabled. For Linux Node App Service, serve the Angular build under `dist/mahendra/browser` with SPA fallback. The checked-in `npm start` launches Angular's development server.
 
-The public `mg-backend` OpenAPI document still describes the receipt-only routes. The authenticated operations API is on the backend review branch. Verify the review branch and migrations in staging before routing the hosted frontend to it. The current frontend configuration uses preview data. Once the live API is ready, set the frontend runtime `apiBase`, Supabase project URL and publishable key, and allow the exact frontend origin through backend CORS.
+The public `mg-backend` OpenAPI document lists `/api/v1/me`, and the route returns HTTP 401 without a token. A subsequent browser preflight returned HTTP 200 with the exact Cloud Run origin allowed. All ten schema migrations are recorded in production Supabase. The initial business and active admin membership have been provisioned. End-to-end sign-in remains to be verified with the account holder.
+
+Use [the Supabase migration runbook](supabase/README.md) to preview and apply architecture migrations. The wrapper targets the explicit project ref, previews by default, and uses Supabase migration history. Production now has 27 public application tables and 32 columns on the existing integer-ID ledger. Verification of receipt ingestion and signed-in membership through the production API remains pending.
+
+The [Angular frontend](https://mahendra-frontend-157911142987.asia-south1.run.app) runs on Google Cloud Run in Mumbai (`asia-south1`) in project `mahendra-os-frontend-ff90ba`. It uses request-based billing, zero minimum instances and a maximum of two. The image deployed initially as revision `mahendra-frontend-00002-hdx` reads `FRONTEND_PREVIEW`, `API_BASE`, `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` at container startup and generates the uncached browser settings from them. The public config now reports live mode with API and Auth settings present. Local Angular commands can also read `.env.local`.
+
+The Angular repository's `main` branch contains the GitHub Actions pipeline. Pull requests targeting `main` run the build and browser tests. Updates to `main` run the same checks, then build and smoke-test an image, push it to Artifact Registry, and update the Cloud Run service by digest. The Cloud Run service remains the source of runtime settings. Google Cloud Workload Identity Federation is provisioned for the exact repository, workflow and `main` ref. The first successful automatic release was run `49739940694`, after a bounded retry was added to the container startup probe.
 
 For integrated operations, use `public.transactions_live` inside an isolated database. Set `RECEIPT_BUSINESS_ID` to an explicitly provisioned business to assign new receipts. Enable `LEDGER_QUESTIONS_ENABLED=true` to process the private missing-context queue, and enable business files only after provisioning private Blob access. Older, unowned records require a separately reviewed ownership backfill.
 
@@ -1218,3 +1228,147 @@ Copy this template for each task or coherent set of changes. Use `None` or `Not 
 - **Decision.** `POST /extract-receipt` must accept the deployed Shortcut request formats and return exactly the legacy success payload. Blob delivery state and transaction IDs stay behind the operations API and the private archive queue.
 - **Changes.** Updated `routes.py` and `services/receipt_images.py` to keep archiving internal. A duplicate image still acknowledges the previous ingest without returning or transferring the original business's data. Updated `dev/local/run.py` to find the archived receipt by image digest through the authorized attachment list. Updated `tests/test_receipt_images.py`, `tests/test_directories.py`, `README.md` and this `context.md`. No database migration is required for this compatibility change.
 - **Validation.** The revised OpenAPI operation matches Azure's public `/extract-receipt` operation exactly. All 37 local backend tests passed, including the raw and multipart upload formats, exact JSON with archiving on and off, legacy request errors, rollback, upload retry, and cross-business replay. The 413 case exposed an existing FastAPI status-code constant deprecation. The local Docker smoke was not run in this check because the Docker engine was stopped. No production receipt was submitted during verification.
+
+### 2026-12-16 — Recheck Azure frontend startup and site status
+
+- **Evidence.** The public `mahendra-os` URL again returned HTTP 403 Site Disabled. The latest frontend workflow run, `49603372591`, completed successfully. The workflow builds and deploys the Angular output, and the local build contains `dist/mahendra/browser/index.html`.
+- **Configuration.** Use PM2 with SPA fallback to serve the Angular build on Linux Node App Service once Azure enables the site. Azure supplies the runtime port. The current build reads frontend connection settings from `config.json`. Azure site status, quotas and subscription details require access to the owner's portal.
+- **Impact.** Updated this log only. Checked the public response, GitHub workflow and local build path. No code, App Service settings, deployment or database changes.
+
+### 2026-12-16 — Review the frontend App Service stack settings
+
+- Reviewed the owner's screenshot showing Node 24 LTS and the expected PM2 startup command in Stack settings. The public root, login and config routes still return Azure's HTTP 403 stopped page. The runtime status reason remains unverified in the Azure portal. Updated only this log. No application, deployment or database changes.
+
+### 2026-12-16 — Compare Google Cloud hosting costs
+
+- **Investigation.** Compared the owner's $13/month Azure plan with Firebase Hosting and Google Cloud compute in Mumbai. The Angular build and request-based FastAPI hosting can fit within their respective free allowances at low usage. At 730 hours per month, a Compute Engine `e2-micro` VM with a 10 GiB standard disk and public IPv4 is about $11.50. A continuously running Cloud Run service with 1 vCPU and 512 MiB is about $44.71 after the available free allowance. Estimates exclude taxes, usage-based network charges and existing external services.
+- **Validation.** Checked published [Firebase Hosting](https://firebase.google.com/docs/hosting/usage-quotas-pricing), [Cloud Run](https://cloud.google.com/run/pricing), [Mumbai VM and disk](https://gcloud-compute.com/asia-south1.html) and [Google Cloud network](https://cloud.google.com/vpc/network-pricing) rates. Reviewed backend startup and receipt archive and clarification worker code. The enabled worker loops require a running process between requests. Confirm memory and CPU use before sizing a production VM, and validate Azure Blob authentication before moving the backend.
+- **Impact.** Updated only `context.md`. The comparison leaves the hosting decision open. No runtime tests, cloud changes, deployments, database changes or API changes.
+
+### 2026-12-16 — Prepare the Angular frontend for Cloud Run
+
+- **Decision.** Host the Angular build on Cloud Run in Mumbai. Use a Node 24 build stage and unprivileged NGINX serving on port 8080, with request-based billing, zero minimum instances and a maximum of two. The initial release uses the checked-in sample-data preview while the authenticated operations API awaits a hosted release.
+- **Files.** Added `Dockerfile`, `nginx.conf`, `.dockerignore` and `.gcloudignore` to the Angular repository. Documented deployment and live configuration in its `README.md`. Updated Section 12 and this log in `context.md`. No backend source, database, Azure configuration or API changes.
+- **Validation.** The Angular production build, linux/amd64 container build and all 22 browser tests passed locally. Container smoke tests passed for direct login, projects and password-reset routes, runtime configuration headers, gzip, immutable asset caching and missing asset responses. The Cloud CLI upload allowlist check and Git whitespace checks passed.
+- **Deployment status.** The owner completed Google Cloud CLI sign-in. The account exposed zero projects and zero open billing accounts. Google rejected project creation because the account has yet to accept the Cloud Terms of Service. The owner needs to complete Cloud account and billing setup before the deployment and public URL check can proceed.
+
+### 2026-12-16 — Create the Google Cloud frontend project
+
+- **Provisioning.** After the owner completed Google Cloud account setup, created the dedicated project `mahendra-os-frontend-ff90ba` for the Angular Cloud Run service.
+- **Validation and blocker.** Cloud Billing reported `billingEnabled=false`. Google rejected activation of Cloud Run, Cloud Build and Artifact Registry because the project lacked a linked billing account. The deployment and public URL smoke tests remain pending.
+- **Impact.** Updated Section 12 and this log in `context.md`. No Angular or backend source changes, database or API changes, or deployment in this step.
+
+### 2026-12-16 — Deploy the Angular preview to Cloud Run
+
+- **Deployment.** After Cloud Billing became active, enabled Cloud Run, Artifact Registry and Cloud Build. The source build could not read its upload with the default build service account. Pushed the already tested Linux AMD64 image to the Mumbai Artifact Registry repository and deployed it by digest without granting additional permissions. Cloud Run revision `mahendra-frontend-00001-ddg` serves all traffic with request-based billing, zero minimum instances, two maximum instances, 1 vCPU and 256 MiB RAM.
+- **Validation.** Verified the public HTTPS home, login, projects and password-reset routes were rendered in Edge without Angular runtime errors. Verified uncached sample-data configuration, a 404 response for a missing asset, and the ready revision and scaling settings in Cloud Run.
+- **Impact.** Updated Section 12 and this log in `context.md` and recorded the prebuilt image deployment in the Angular `README.md`. The rollout is a public frontend preview. The backend service, database and receipt API were outside the deployment.
+
+### 2026-12-16 — Verify the hosted Angular application mode
+
+- **Validation.** The public Cloud Run `/config.json` confirms `preview=true` and empty API and Auth settings. Reviewed the Angular session initializer and its `/api/v1/me` integration. The latest verified Azure backend inventory lists receipt routes only. The short Azure hostname did not resolve during this check, so that backend inventory was not reverified.
+- **Impact.** Updated Section 12 and this log in `context.md`. Live operations remain pending a hosted operations API and matching frontend configuration. No application settings, source, database, API or deployment changes.
+
+### 2026-12-16 — Trace the frontend-to-API connection
+
+- **Investigation.** Angular loads `/config.json` at startup and uses `apiBase` as the origin for `/api/v1` requests. In live mode it signs in through Supabase Auth, attaches the session access token to `Authorization: Bearer`, and fetches `/api/v1/me` for the profile and active business memberships. FastAPI validates the token and queries PostgreSQL. A separate Cloud Run origin requires explicit backend CORS configuration.
+- **Impact.** Reviewed the Angular bootstrap, session and backend service, the FastAPI CORS and membership handlers, and published Auth and CORS documentation. Updated this log only. No tests, production settings, API changes, deployments or database changes.
+
+### 2026-12-16 — Confirm the backend Supabase Auth setting
+
+- **Investigation.** Verified that remote `main` at `f1d1c6d` includes the operations API and reads `SUPABASE_URL` in addition to `DATABASE_URL`. The database connection string selects PostgreSQL. The HTTPS Supabase project origin selects the expected Auth issuer and signing keys, and must match Angular's `supabaseUrl`. The owner reported that the Azure app has `DATABASE_URL` configured and still needs `SUPABASE_URL` for live sign-in.
+- **Validation and impact.** All nine local user authentication tests passed. Updated Section 12 and this log. The running Azure revision and its settings were not verified directly. No changes to Azure, database, application source or the receipt API.
+
+### 2026-12-16 — Configure Angular from environment variables
+
+- **Decision.** Make public environment variables the source of frontend settings in the owner's `OneDrive/Desktop/Amruth/MG-OS-FRONTEND` checkout. Local Angular uses shell variables or its ignored environment files. The Cloud Run container uses its revision environment. A shared generator supplies Angular's existing uncached `/config.json` response and preserves the local backend's same-origin configuration endpoint.
+- **Files.** Added `scripts/write-frontend-config.mjs`, `Dockerfile`, `nginx.conf`, `.dockerignore` and `.gcloudignore` in the Angular checkout. Modified `package.json`, `angular.json`, `playwright.config.ts` and its `README.md`. Removed the checked-in `public/config.json` from that checkout. Updated `dev/local/README.md`, Section 12 and this log in the backend repository.
+- **Validation.** The Angular production build, Linux AMD64 container build and all 22 browser tests passed. Direct tests verified preview defaults, environment-file loading, shell precedence, rejection of missing live Auth settings and secret keys, and two different configurations from the same container image. Verified no-store caching policy, Angular deep-link fallback and the Cloud Run source upload list.
+- **Hosted status.** Azure exposes `/api/v1/me` and returns HTTP 401 without credentials, but its CORS preflight for Cloud Run returned HTTP 405 without an allow-origin header. The environment-backed image was built and verified locally. Publishing it requires a new Cloud Run revision. No production settings, database or receipt API changes.
+
+### 2026-12-16 — Verify frontend production environment values
+
+- **Validation.** Confirmed the Azure API origin from frontend configuration and the Supabase project API URL and active publishable key through the Supabase connector. The public project advertises ES256 signing keys. The Azure CORS preflight for the deployed Cloud Run origin returned HTTP 200 with the matching allow-origin header. Cloud Run still serves revision `mahendra-frontend-00001-ddg`, which predates the environment-backed image.
+- **Impact.** Updated Section 12 and this log. The owner intends to enter the frontend variables in Cloud Run. No production settings, deployments, database or API changes were made during this verification.
+
+### 2026-12-16 — Prepare GitHub CI/CD for the Angular Cloud Run service
+
+- **Workflow and GitHub.** Added `.github/workflows/cloud-run.yml` and updated the Angular `README.md` for pull request checks and deployment after a passing `main` build. Changed `.github/workflows/main_mahendra-os.yml` to a manual Azure frontend workflow and updated its Node setup action. Committed the pipeline and the previous environment-backed frontend work together and pushed commit `77ab364` to `ci/cloud-run-frontend` in `AshruthKadira/MG-OS-FRONTEND`.
+- **Google Cloud.** Created a dedicated GitHub deployer and a Workload Identity Federation provider restricted to the verified repository owner, exact repository, workflow file and `main`. Granted repository-scoped Artifact Registry Writer, service-scoped Cloud Run Developer and Service Account User on the existing Cloud Run runtime identity. Verified the provider and service IAM configuration.
+- **Validation and impact.** Both GitHub workflows passed `actionlint`, and the staged changes passed Git whitespace checks. The Angular build, 22 browser tests and environment-backed container were verified during the preceding change. The branch is present on GitHub. GitHub CLI sign-in is pending before opening and verifying the pull request. A GitHub Actions run and cloud rollout remain pending. Updated Section 12 and this log. The pipeline targets the frontend service. This work made no production database, API or backend source changes.
+
+### 2026-12-16 — Fix the first automatic Cloud Run deployment check
+
+- **Investigation.** The owner merged frontend pull request #1. Its `main` run `49738596662` passed the Angular build and browser tests. The container built successfully, but the first HTTP request hit a connection reset before NGINX began accepting requests. The deploy job stopped before Google Cloud authentication or image upload.
+- **Change and validation.** Updated frontend `.github/workflows/cloud-run.yml` to retry startup connection errors within a bounded window and report container logs if readiness fails. `actionlint`, the local container checks, and pull request #2's GitHub checks passed. Merged the workflow fix at `0484c5c` and fast-forwarded the local frontend `main`. Updated Section 12 and this log in `context.md`. No production database, API or backend source changes.
+- **Deployment.** GitHub run `49739940694` passed all 22 browser tests, the container smoke test, keyless authentication, the Artifact Registry upload, Cloud Run deployment and hosted HTTP checks. Verified revision `mahendra-frontend-00002-hdx` is ready with 100% of service traffic. Public home, login and projects returned HTTP 200. The deployed config reports preview mode and empty live API and Auth settings. The owner plans to enter those variables in Cloud Run.
+
+### 2026-12-16 — Verify prerequisites for creating an admin account
+
+- **Investigation.** The deployed frontend config reports live mode with API and Auth settings present. Read-only inspection of production Supabase confirmed that the three membership tables do not exist yet. Reviewed the membership migration, its policy test and the backend profile endpoint. A trusted operator creates the Supabase Auth user, creates a profile using that user UUID, and assigns an active `admin` membership for the intended business after applying the reviewed migrations.
+- **Impact.** Updated Section 12 and this log. Account and migration instructions only. No Auth users, memberships, schema, production settings or application code were changed.
+
+### 2026-12-16 — Prepare the Supabase schema rollout
+
+- **Files and decision.** Added `supabase/migrate.ps1` and `supabase/README.md`, and updated Section 12 and this log. The script delegates to Supabase CLI v3 with an explicit project ref and reuses all ten timestamped migrations. The default previews pending work, while `-Apply` runs the release. Supabase records migration versions so subsequent runs can resume without replaying applied versions.
+- **Production inventory.** Read-only catalog inspection found the expected integer identity primary key and legacy columns on `public.transactions_live`, the two other receipt tables, and no migration history or application schema. The rollout adds ledger context and security policies in place. Historical business assignment and account provisioning remain separate operations.
+- **Validation and impact.** Rehearsed the full schema on disposable local PostgreSQL. Confirmed 27 public application tables with the legacy fixture, preservation of an existing receipt, successful insertion using legacy receipt columns, and removal of browser-role ledger access. The real CLI previewed and applied all ten migrations locally, recorded each version, and reported no pending migrations on a second preview. Checked PowerShell preview and apply argument selection using a CLI stub. Production and hosted staging were outside the rehearsal. No production writes or API source changes.
+
+### 2026-12-16 — Count schema objects created by the migrations
+
+- **Validation.** A disposable migrated PostgreSQL database contained 27 public application tables with 319 columns and three private operational tables with 15 columns. The legacy `transactions_live` table accounts for one of the public tables. It grows from 13 to 32 columns. The SQL migrations therefore create 29 tables and add 321 columns, including 19 on the existing ledger. On a database without CLI migration history, the CLI also creates one three-column tracking table.
+- **Impact.** Updated this log only. No production reads or writes and no application or migration changes.
+
+### 2026-12-16 — Document CLI sign-in for the migration preview
+
+- **Investigation.** The hosted migration preview requires Supabase CLI authentication. The local CLI reports that an access token is absent. Added the bundled Windows CLI login command to `supabase/README.md` and opened the interactive login for the operator. The preview can be retried after the operator signs in.
+- **Impact.** Updated the runbook and this log. No migration, production write or application change.
+
+### 2026-12-16 — Verify the production migration rollout
+
+- **Deployment.** The owner ran the migration script with `-Apply` against production. Read-only catalog and migration-history checks confirmed all ten versions, 27 public application tables and 32 columns on `transactions_live`.
+- **Remaining work.** Production has zero businesses and zero active memberships. Initial provisioning and signed-in API verification are pending. Updated Section 12 and this log. No production writes were performed during verification.
+
+### 2026-12-16 — Provision the first production admin membership
+
+- **Change and validation.** At the owner's request, created the initial business and linked the existing Supabase Auth user through a profile and active `admin` membership in one database transaction. Verified the joined production records, the role, active status and confirmed email. Updated Section 12 and this log. Signed-in API verification requires the account holder. No migration or API changes.
+
+### 2026-12-16 — Verify current transaction ownership and classification
+
+- **Investigation.** Read-only production counts found 2,758 ledger rows, with none assigned to a business, categorized, assigned a transaction direction, or marked verified. The ledger trigger queues classification work when a row receives business ownership. Historical ownership still requires review before backfill. No ledger writes or application changes. Updated this log only.
+
+### 2026-12-16 — Backfill approved production receipt ownership
+
+- **Production change.** The owner confirmed all 2,758 existing receipts belong to Mahendra Interiors and are money out. Updated `business_id` and `transaction_type` for the approved historical set in one transaction. The update targeted unassigned and untyped rows through the verified cutoff and required the expected row count.
+- **Validation.** Verified all 2,758 approved receipts have the intended ownership and direction, zero remain unassigned, and the trigger queued 2,758 classification jobs. No rows were marked verified. Updated this log. No API or schema changes. Automatic assignment of new receipts is a separate backend setting.
+
+### 2026-12-16 — Clear classification jobs from the historical backfill
+
+- **Production change.** At the owner's request, removed the 2,758 pending classification jobs created by the historical backfill. Matched the backfill timestamp and receipt cutoff in the private queue.
+- **Validation.** All 2,758 historical receipts still have the approved ownership and `money_out` direction. Zero jobs for those receipts were queued at verification. Future ledger updates can enqueue them through the existing trigger. Updated this log. No receipt rows, application code or schema changed.
+
+### 2026-12-16 — Record the remaining owner onboarding and classification work
+
+- **Owner onboarding.** Complete the business-owner questionnaire and use confirmed answers to populate categories, aliases and relevant business records. The supplied Word file contains a final database decisions summary. Its extracted body does not contain questionnaire fields. Its 26-table planning figure predates the verified 27 public application tables.
+- **Laya.** Complete and validate the asynchronous transaction categorization pipeline on owner-reviewed examples. The existing worker creates missing-field clarification records. Laya inference, validation, and measured rollout remain pending. The owner previously requested that the historical receipt batch stay out of the classification queue.
+- **Sarvam.** Add a daily owner clarification call using business-scoped pending questions and capture structured answers for the existing website review and audit workflow. Confirm the owner's calling preferences and test the agent and telephony before enabling a schedule. This is roadmap work. Updated this log only, without application, production or queue changes.
+
+### 2026-12-16 — Identify icon opportunities in the live Angular UI
+
+- **Investigation.** Compared live route templates, the shared operations screen and section definitions, the existing Material Symbols usage, and related Playwright selectors. The sidebar, mobile navigation and dashboard metric cards already use icons. The highest-impact gaps are shared section and action buttons, project and client search and record actions, ledger and clarification states, document transfers, and attendance and reminder cues. Secondary opportunities include dashboard follow-up links, milestones, alias verification, empty states and password recovery.
+- **Impact.** Source review only. Updated this log. No UI, test, API, database or deployment changes.
+
+### 2026-12-16 — Add the high-priority live frontend icons
+
+- **Frontend files.** Added `src/app/shared/ui-icon.ts` and the shared alignment style in `src/styles.css`. Updated `src/app/shared/operations-screen.{ts,html}`, `src/app/features/clients/live.{ts,html}` and `src/app/features/projects/live.{ts,html}` in the Angular checkout. Shared operations now show icons for add, upload, edit, delete, download, refresh and pagination. Cash Flow and Needs Context use direction, status and review action icons. Client and project directories use search, filter and record action icons, and the project map link uses a location pin.
+- **Validation.** The production Angular build and whitespace checks passed. Added a regression in `tests/operations.spec.ts` for the direction and context icon mappings and the accessible Review label. The initial browser run passed 21 checks including the new regression, with login and attendance timing out. Both passed on a serial retry. Updated Section 10 and this log. Local frontend work only, with no API, database or deployment changes.
+
+### 2026-12-16 — Add subtle interaction sounds to the signed-in workspace
+
+- **Frontend files.** Added `src/app/shared/interaction-sound.ts` for a short low tab tick and higher icon tap, synthesized through Web Audio after a user interaction. Updated `src/app/shared/workspace-frame.{ts,html}`, `src/app/shared/operations-screen.html` and `src/app/features/home/live.html` to recognize workspace navigation, section tabs, chart periods and icon actions. The header Sound feedback toggle defaults to enabled and persists locally. A single delegated listener prevents duplicate cues for icon-bearing tabs.
+- **Validation.** Production Angular build and all 24 browser tests passed. The new `tests/operations.spec.ts` case used simulated Web Audio to check keyboard activation, distinct cues, muted and disabled interactions, tab reselection, and preference persistence. Physical iPhone sound was outside the local test. Updated Section 10 and this log. Local frontend work only, with no API, database or deployment changes.
+
+### 2026-12-16 — Prepare frontend and backend changes for GitHub review
+
+- **Frontend.** Opened [PR #3](https://github.com/AshruthKadira/MG-OS-FRONTEND/pull/3) against `main` for the high-priority icons and workspace sound feedback. The Angular production build and all 24 local browser tests had passed on this change set.
+- **Backend.** Prepared the migration wrapper, runbook and operational context for review against `main`. Updated the runbook to use interactive text mode for Supabase CLI login, matching the command that resolved the owner's JSON-mode login issue. This PR does not add a database migration or change a backend route.
