@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -185,25 +186,28 @@ def smoke():
         me.raise_for_status()
         if me.json()["memberships"][0]["id"] != BUSINESS:
             raise SystemExit("Wrong local membership")
-        upload = client.post(APP_URL + "/extract-receipt", data=b"Local OCR fixture " + uuid4().bytes,
+        payload = b"Local OCR fixture " + uuid4().bytes
+        digest = sha256(payload).hexdigest()
+        upload = client.post(APP_URL + "/extract-receipt", data=payload,
                              headers={"x-api-key": env["api_key"]}, timeout=10)
         upload.raise_for_status()
         receipt = upload.json()
+        if set(receipt) != {"message", "data", "confidence"}:
+            raise SystemExit("The receipt endpoint changed its response fields")
         if receipt["data"]["amount"] != 125:
             raise SystemExit("The receipt parser did not return the fixture amount")
-        receipt_id = receipt["transaction_id"]
         base = APP_URL + f"/api/v1/businesses/{BUSINESS}"
         deadline = monotonic() + 25
         while monotonic() < deadline:
             attachments = client.get(base + "/files/transaction_attachments", timeout=10)
             attachments.raise_for_status()
-            item = next((row for row in attachments.json() if row["transaction_id"] == receipt_id), None)
+            item = next((row for row in attachments.json() if row["object_key"].endswith("/" + digest)), None)
             if item:
                 data = client.get(base + "/files/transaction_attachments/" + item["id"], timeout=10)
                 data.raise_for_status()
                 blob = blob_container().get_blob_client(item["object_key"])
-                if data.content == blob.download_blob().readall() == upload.request.body:
-                    print(f"Verified local sign-in, membership, OCR, ledger #{receipt_id}, and blob delivery")
+                if data.content == blob.download_blob().readall() == payload:
+                    print(f"Verified local sign-in, membership, OCR, ledger #{item['transaction_id']}, and blob delivery")
                     return
             sleep(1)
         raise SystemExit("The receipt attachment did not arrive in Azurite")

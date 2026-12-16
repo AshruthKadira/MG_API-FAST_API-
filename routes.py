@@ -10,7 +10,7 @@ from starlette.datastructures import UploadFile
 
 from .config import settings
 from .db import get_connection
-from .services.receipt_images import enqueue_image, existing_upload, ledger_parts
+from .services.receipt_images import enqueue_image, has_existing_upload, ledger_parts
 from .services.receipts import (
     OCRError,
     call_azure_ocr,
@@ -24,25 +24,15 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def save_receipt(data, image, content_type):
+def save_receipt(data, image, content_type) -> None:
     archive = bool(settings.receipt_blob_account)
     table = ledger_parts() if archive else settings.require_transactions_table()
     with get_connection() as conn, conn.cursor() as cur:
         if archive:
             digest = hashlib.sha256(image).hexdigest()
-            existing = existing_upload(cur, digest)
-            if existing:
-                transaction_id, received_at, uploaded_at = existing
-                if settings.receipt_business_id:
-                    cur.execute(sql.SQL("SELECT 1 FROM {} WHERE id=%s AND business_id=%s")
-                                .format(sql.Identifier(*table)), (transaction_id, settings.receipt_business_id))
-                    if not cur.fetchone():
-                        raise HTTPException(409, "Receipt ownership requires review")
-                data["created_at"] = received_at
-                return {
-                    "transaction_id": transaction_id,
-                    "image_upload_status": "stored" if uploaded_at else "pending",
-                }
+            if has_existing_upload(cur, digest):
+                # Retries acknowledge the saved receipt without returning data from the stored row.
+                return
 
         ownership_columns = sql.SQL("")
         ownership_values = sql.SQL("")
@@ -66,8 +56,6 @@ def save_receipt(data, image, content_type):
         if archive:
             transaction_id = cur.fetchone()[0]
             enqueue_image(cur, transaction_id, digest, data["created_at"], content_type, image)
-            return {"transaction_id": transaction_id, "image_upload_status": "pending"}
-    return {}
 
 
 def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
@@ -166,13 +154,12 @@ async def extract_receipt(request: Request):
         if media_type not in {"image/jpeg", "image/png", "image/gif", "image/webp",
                               "image/tiff", "image/bmp", "image/heic", "image/heif"}:
             media_type = "application/octet-stream"
-        image_info = await run_in_threadpool(save_receipt, normalized_tx, image, media_type)
+        await run_in_threadpool(save_receipt, normalized_tx, image, media_type)
 
         return {
             "message": "Receipt data extracted and stored successfully",
             "data": normalized_tx,
             "confidence": result.get("confidence", 1),
-            **image_info,
         }
     except HTTPException:
         raise

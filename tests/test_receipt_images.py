@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime, timedelta
 import os
 from pathlib import Path
 import time
@@ -66,28 +67,50 @@ def api(database, monkeypatch):
     return TestClient(app, headers={"x-api-key": "synthetic"})
 
 
+def assert_legacy_success(response):
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    created_at = datetime.fromisoformat(payload["data"]["created_at"])
+    assert created_at.utcoffset() == timedelta(0)
+    assert payload == {
+        "message": "Receipt data extracted and stored successfully",
+        "data": {
+            "date_of_transaction": None,
+            "status": None,
+            "receiver_name": None,
+            "receiver_bank": None,
+            "message": None,
+            "transaction_number": None,
+            "sent_from": None,
+            "utr": None,
+            "receiver_phone_number": None,
+            "amount": 10.0,
+            "upi_method": None,
+            "confidence": 1,
+            "created_at": payload["data"]["created_at"],
+        },
+        "confidence": 1,
+    }
+
+
 def test_upload_failure_retry_and_replay(api, monkeypatch):
     original = b"original multipart image"
     response = api.post("/extract-receipt", files={"file": ("test.png", original, "image/png")})
-    assert response.status_code == 200
-    saved = response.json()
-    assert saved["image_upload_status"] == "pending"
+    assert_legacy_success(response)
     delivery = Mock(side_effect=OSError("simulated outage"))
     monkeypatch.setattr(images, "upload_image", delivery)
     assert images.deliver_next_image()
     assert not images.deliver_next_image()
     with db.get_connection() as conn, conn.cursor() as cur:
-        cur.execute('SELECT image, attempts FROM receipt_uploads."public.transactions_dev"')
-        image, attempts = cur.fetchone()
+        cur.execute('SELECT transaction_id, image, attempts FROM receipt_uploads."public.transactions_dev"')
+        saved_id, image, attempts = cur.fetchone()
         assert bytes(image) == original and attempts == 1
         cur.execute('UPDATE receipt_uploads."public.transactions_dev" SET retry_at = now()')
     delivery.side_effect = None
     assert images.deliver_next_image()
     transaction_id, _, content_type, sent = delivery.call_args.args
-    assert (transaction_id, content_type, sent) == (saved["transaction_id"], "image/png", original)
-    replay = api.post("/extract-receipt", content=original).json()
-    assert replay["transaction_id"] == transaction_id
-    assert replay["image_upload_status"] == "stored"
+    assert (transaction_id, content_type, sent) == (saved_id, "image/png", original)
+    assert_legacy_success(api.post("/extract-receipt", content=original))
     with db.get_connection() as conn, conn.cursor() as cur:
         cur.execute('SELECT image, uploaded_at FROM receipt_uploads."public.transactions_dev"')
         cleared, timestamp = cur.fetchone()
@@ -98,11 +121,12 @@ def test_upload_failure_retry_and_replay(api, monkeypatch):
 
 def test_concurrent_identical_submissions(api):
     def submit(_):
-        return api.post("/extract-receipt", content=b"same").json()
+        return api.post("/extract-receipt", content=b"same")
 
     with ThreadPoolExecutor(2) as pool:
         first, second = pool.map(submit, range(2))
-    assert first["transaction_id"] == second["transaction_id"]
+    assert_legacy_success(first)
+    assert_legacy_success(second)
     with db.get_connection() as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM public.transactions_dev")
         assert cur.fetchone() == (1,)
@@ -131,20 +155,48 @@ def test_commit_failure_leaves_no_deliverable_image(api, monkeypatch):
         assert cur.fetchone() == (0,)
 
 
-def test_archiving_disabled_preserves_response(api, monkeypatch):
-    monkeypatch.setattr(routes, "settings", replace(routes.settings, receipt_blob_account=None))
-    response = api.post("/extract-receipt", files={"image": ("test", b"receipt")})
-    assert response.status_code == 200
-    assert set(response.json()) == {"message", "data", "confidence"}
-    assert not images.deliver_next_image()
+@pytest.mark.parametrize("archive", [False, True])
+@pytest.mark.parametrize("upload", [
+    {"files": {"image": ("test.png", b"receipt", "image/png")}},
+    {"files": {"file": ("test.png", b"receipt", "image/png")}},
+    {"content": b"receipt", "headers": {"Content-Type": "application/octet-stream"}},
+    {"content": b"receipt", "headers": {"Content-Type": "image/png"}},
+])
+def test_legacy_upload_and_response_contract(api, monkeypatch, archive, upload):
+    account = "test" if archive else None
+    monkeypatch.setattr(routes, "settings", replace(routes.settings, receipt_blob_account=account))
+    ocr = Mock(return_value={"analyzeResult": {}})
+    monkeypatch.setattr(routes, "call_azure_ocr", ocr)
+    assert_legacy_success(api.post("/extract-receipt", **upload))
+    ocr.assert_called_once_with(b"receipt")
+    with db.get_connection() as conn, conn.cursor() as cur:
+        cur.execute('SELECT count(*) FROM receipt_uploads."public.transactions_dev"')
+        assert cur.fetchone() == (int(archive),)
+
+
+@pytest.mark.parametrize(("headers", "upload", "status_code", "detail"), [
+    ({}, {"content": b"receipt"}, 401, "API key missing"),
+    ({"x-api-key": "wrong"}, {"content": b"receipt"}, 403, "Invalid API key"),
+    ({"x-api-key": "synthetic"}, {"content": b""}, 400, "No image uploaded"),
+    ({"x-api-key": "synthetic"}, {"files": {"other": ("test.png", b"receipt")}}, 400,
+     "Multipart upload must include a file field named 'image' (or 'file')"),
+    ({"x-api-key": "synthetic"}, {"content": b"more than 7 bytes"}, 413, "Image upload is too large"),
+])
+def test_legacy_request_error_contract(monkeypatch, headers, upload, status_code, detail):
+    monkeypatch.setattr(routes, "settings", replace(routes.settings, api_key="synthetic", max_upload_bytes=7))
+    ocr = Mock()
+    monkeypatch.setattr(routes, "call_azure_ocr", ocr)
+    response = TestClient(app).post("/extract-receipt", headers=headers, **upload)
+    assert response.status_code == status_code
+    assert response.json() == {"detail": detail}
+    ocr.assert_not_called()
 
 
 def test_worker_recovers_committed_image_at_startup(api, monkeypatch):
     upload = Mock()
     monkeypatch.setattr(images, "upload_image", upload)
     original = b"pending at startup"
-    response = api.post("/extract-receipt", content=original).json()
-    assert response["image_upload_status"] == "pending"
+    assert_legacy_success(api.post("/extract-receipt", content=original))
     with api:
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:

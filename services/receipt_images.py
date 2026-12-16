@@ -22,15 +22,14 @@ def upload_table():
     return sql.Identifier("receipt_uploads", ".".join(ledger_parts()))
 
 
-def existing_upload(cur, digest):
+def has_existing_upload(cur, digest) -> bool:
     # Serialize concurrent submissions of the same bytes across API workers.
     lock_id = int.from_bytes(bytes.fromhex(digest)[:8], "big", signed=True)
     cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_id,))
     cur.execute(sql.SQL("""
-        SELECT transaction_id, received_at, uploaded_at FROM {}
-        WHERE sha256 = %s
+        SELECT EXISTS (SELECT 1 FROM {} WHERE sha256 = %s)
     """).format(upload_table()), (digest,))
-    return cur.fetchone()
+    return cur.fetchone()[0]
 
 
 def enqueue_image(cur, transaction_id, digest, received_at, content_type, image):

@@ -6,7 +6,7 @@
 
 **Status:** Architecture, local implementation evidence and release plan. Hosted verification is tracked separately.
 
-**Last updated:** 2026-12-15
+**Last updated:** 2026-12-16
 
 ---
 
@@ -734,6 +734,10 @@ Percent-encode reserved characters in the password portion of `DATABASE_URL`, in
 
 Set `TRANSACTIONS_TABLE=public.transactions_live` in the production Azure App Service environment. The setting selects the insert table within the already configured database. The production database connection must reach the database containing that table, and its role must be able to insert into it.
 
+Hosted status observed on 2026-12-15. The `mahendra-os` frontend App Service had a successful GitHub deployment and returned Azure's `403 Site Disabled` even after the owner reported starting it. Inspect **Properties → Site status** for Azure's reason and check the App Service plan quotas and subscription state if the site remains disabled. For Linux Node App Service, serve the Angular build under `dist/mahendra/browser` with SPA fallback. The checked-in `npm start` launches Angular's development server.
+
+The public `mg-backend` OpenAPI document still describes the receipt-only routes. The authenticated operations API is on the backend review branch. Verify the review branch and migrations in staging before routing the hosted frontend to it. The current frontend configuration uses preview data. Once the live API is ready, set the frontend runtime `apiBase`, Supabase project URL and publishable key, and allow the exact frontend origin through backend CORS.
+
 For integrated operations, use `public.transactions_live` inside an isolated database. Set `RECEIPT_BUSINESS_ID` to an explicitly provisioned business to assign new receipts. Enable `LEDGER_QUESTIONS_ENABLED=true` to process the private missing-context queue, and enable business files only after provisioning private Blob access. Older, unowned records require a separately reviewed ownership backfill.
 
 Suggested environment configuration names (adapt to current code rather than rename working secrets blindly):
@@ -774,7 +778,7 @@ No real keys, passwords, connection strings or private model server URLs belong 
 
 New receipts go to Azure Blob Storage account `mgstorageaccount`, container `transactions`, after PostgreSQL commits the transaction. Enable archiving through `RECEIPT_BLOB_ACCOUNT` after applying the ledger-specific migration. Use separate storage for development.
 
-`POST /extract-receipt` commits the ledger row and temporarily queues the original bytes in a private PostgreSQL schema. The background worker sees only committed rows. It retries Blob delivery with backoff across app restarts and clears the queued bytes after confirmation. HTTP 200 keeps the existing response fields and adds the transaction ID and image status when archiving is enabled. A pending image is safely queued. Identical image bytes reuse the ledger row. Different images of one payment still require a business deduplication rule. The queue is operational infrastructure, outside the 27 application entities.
+`POST /extract-receipt` keeps the Shortcut contract of an `x-api-key` header and a raw image or multipart upload in the `image` or `file` field. HTTP 200 returns exactly `message`, `data`, and `confidence`, including when Blob archiving is enabled. When enabled, the route commits the ledger row and temporarily queues the original bytes in a private PostgreSQL schema. The background worker sees only committed rows. It retries Blob delivery with backoff across app restarts and clears the queued bytes after confirmation. Identical image bytes acknowledge the existing receipt without returning its stored data or assigning it to a different business. Different images of one payment still require a business deduplication rule. The queue is operational infrastructure, outside the 27 application entities.
 
 Business documents and transaction attachments share the configured private Blob container, with unique business-scoped object keys. `BUSINESS_FILES_ENABLED=true` enables their upload/delivery after migration. Original archived receipt attachments are retained with the ledger entry. Hosted access and backup restore require staging verification.
 
@@ -1197,3 +1201,20 @@ Copy this template for each task or coherent set of changes. Use `None` or `Not 
 - **Publication.** Publish the pending Mahendra OS backend development work on `AshruthKadira/MG_API-FAST_API-:codex/mahendra-os-backend`. Azure production deploys from `main`, so this branch is the delivery target for source review. Created the private `AshruthKadira/MG-OS-FRONTEND` repository and verified the initial Angular commit `c763f4a` on its `main` branch.
 - **Files and impact.** The backend commit contains the implementation described above across `app/`, configuration and receipt services, the SQL migrations, local stack scripts, tests, backend checks, and architecture documentation. Updated the backend `README.md` and this `context.md` with the repository link and environment guidance. The frontend commit contains Angular source, Stitch design notes, tests and package configuration. Updated its `README.md` and `.gitignore`, and removed blank-line whitespace in the cash flow, client, Home, login, and Needs Context preview scripts. Environment files and generated build artifacts were excluded. Publication itself makes no database or production runtime changes.
 - **Validation.** All 25 backend tests and 22 Angular browser tests passed locally. The PostgreSQL membership policy SQL and Angular production build passed. Both staged diffs passed Git whitespace checks. Production migrations and rollout remain subject to staging verification and release approval.
+
+### 2026-12-15 — Diagnose the Azure frontend outage
+
+- **Evidence.** GitHub run `49603372591` built the frontend and deployed it to `mahendra-os`. The public Azure endpoint returned HTTP 403 Site Disabled on the root, login and config routes. Rechecks after the owner reported starting the app still returned HTTP 403. Azure's quota, subscription and site status details were outside the available access.
+- **Hosted integration.** The backend's deployed OpenAPI document lists only the receipt routes. The existing frontend workflow builds the Angular browser artifact, and the deployed GitHub revision points to preview configuration with empty backend and Supabase fields.
+- **Changes and validation.** Updated only this `context.md`, including Section 12. Investigation used GitHub deployment records and public HTTP probes. No source, cloud configuration, database, deployment or production receipt changes were made. Enabling the frontend and verifying its startup are pending. Live operations still require a staged backend release and environment configuration.
+
+### 2026-12-15 — Confirm hosted environment setting locations
+
+- **Validation.** The public frontend still returned HTTP 403. Reviewed Angular's runtime config loader and the backend settings and auth code. The frontend reads its public endpoint and Auth values from the deployed `config.json`. The backend reads its database, Supabase issuer, CORS, and OCR configuration from server environment variables. Azure provides the Node runtime port.
+- **Impact.** Updated this log only. No application, Azure, database or deployment changes.
+
+### 2026-12-16 — Preserve the deployed receipt endpoint contract
+
+- **Decision.** `POST /extract-receipt` must accept the deployed Shortcut request formats and return exactly the legacy success payload. Blob delivery state and transaction IDs stay behind the operations API and the private archive queue.
+- **Changes.** Updated `routes.py` and `services/receipt_images.py` to keep archiving internal. A duplicate image still acknowledges the previous ingest without returning or transferring the original business's data. Updated `dev/local/run.py` to find the archived receipt by image digest through the authorized attachment list. Updated `tests/test_receipt_images.py`, `tests/test_directories.py`, `README.md` and this `context.md`. No database migration is required for this compatibility change.
+- **Validation.** The revised OpenAPI operation matches Azure's public `/extract-receipt` operation exactly. All 37 local backend tests passed, including the raw and multipart upload formats, exact JSON with archiving on and off, legacy request errors, rollback, upload retry, and cross-business replay. The 413 case exposed an existing FastAPI status-code constant deprecation. The local Docker smoke was not run in this check because the Docker engine was stopped. No production receipt was submitted during verification.

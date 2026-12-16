@@ -377,18 +377,25 @@ def test_receipt_ownership_archive_and_business_read_boundary(directories,monkey
     headers={"x-api-key":"synthetic"}
     receipt=api.post("/extract-receipt",content=b"synthetic receipt",headers=headers)
     assert receipt.status_code==200, receipt.text
-    rid=receipt.json()["transaction_id"]
+    assert set(receipt.json()) == {"message", "data", "confidence"}
     upload.assert_not_called()
     app.dependency_overrides[current_user]=lambda:owner
     base=f"/api/v1/businesses/{business}"
     row,=api.get(base+"/transactions").json()
-    assert row["id"]==rid and row["source"]=="apple_shortcuts" and row["context_status"]=="pending"
+    rid = row["id"]
+    assert row["source"]=="apple_shortcuts" and row["context_status"]=="pending"
     assert receipt_images.deliver_next_image()
     upload.assert_called_once()
     item,=api.get(base+"/files/transaction_attachments").json()
     assert item["transaction_id"]==rid and item["business_id"]==business
     assert api.delete(base+"/files/transaction_attachments/"+item["id"]).status_code==409
-    assert api.post("/extract-receipt",content=b"synthetic receipt",headers=headers).json()["transaction_id"]==rid
+    monkeypatch.setattr(routes, "settings", replace(settings, receipt_business_id=other))
+    replay = api.post("/extract-receipt", content=b"synthetic receipt", headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert set(replay.json()) == {"message", "data", "confidence"}
+    assert [entry["id"] for entry in api.get(base + "/transactions").json()] == [rid]
+    app.dependency_overrides[current_user] = lambda: outsider
+    assert api.get(f"/api/v1/businesses/{other}/transactions").json() == []
     with db.get_connection() as conn,conn.cursor() as cur:
         cur.execute("SET LOCAL ROLE authenticated")
         cur.execute("SELECT set_config('request.jwt.claim.sub',%s,true)",(str(outsider),))
