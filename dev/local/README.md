@@ -19,7 +19,7 @@ From the backend repository root, start the local dependencies and prepare the e
 
 Serve builds Angular and serves it at **http://127.0.0.1:8010** alongside FastAPI. It runs in the foreground. Local Swagger, readiness and the password reset inbox are available at **http://127.0.0.1:8010/docs**, **http://127.0.0.1:8010/ready** and **http://127.0.0.1:55324**. Sign in as `owner@mahendra.test` using the password in `.local-dev/stack/owner-password.txt`.
 
-The launcher builds the Angular checkout at `D:\frontend` by default. Use port 8010 for the live Home Dashboard and operational screens backed by the local database. A plain `npm start` in the frontend uses the preview configuration from `public/config.json`.
+The launcher builds the Angular checkout at `D:\frontend` by default. Use port 8010 for the live Home Dashboard and operational screens backed by the local database. A plain `npm start` in the frontend opens the preview by default. The frontend can load public settings from its environment or `.env.local`. The local stack serves its own isolated browser settings on port 8010.
 
 If the local app is already running, `serve` prints its URL and process ID. To rebuild after editing the frontend, stop the current `serve` session with Ctrl+C and run `serve` again. If another process has either application port, the launcher reports the port and process ID before starting a build.
 
