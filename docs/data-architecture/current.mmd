@@ -1,0 +1,296 @@
+erDiagram
+    direction LR
+    AUTH_USERS ||..o| USER_PROFILES : "id"
+    BUSINESS_MEMBERS o|..o{ AI_CLARIFICATIONS : "business_id, assigned_to"
+    BUSINESS_MEMBERS o|..o{ AI_CLARIFICATIONS : "business_id, resolved_by"
+    BUSINESS_MEMBERS o|..o{ EVENTS : "business_id, created_by"
+    BUSINESS_MEMBERS o|..o{ REMINDERS : "business_id, assigned_to"
+    BUSINESS_MEMBERS o|..o{ REMINDERS : "business_id, created_by"
+    BUSINESS_MEMBERS o|..o{ TRANSACTIONS_LIVE : "business_id, created_by"
+    BUSINESS_MEMBERS o|..o{ TRANSACTIONS_LIVE : "business_id, verified_by"
+    BUSINESSES ||..o{ AI_CLARIFICATIONS : "business_id"
+    BUSINESSES ||..o{ BUSINESS_MEMBERS : "business_id"
+    BUSINESSES ||..o{ CLIENTS : "business_id"
+    BUSINESSES ||..o{ CONTRACTOR_ENGAGEMENTS : "business_id"
+    BUSINESSES ||..o{ DOCUMENTS : "business_id"
+    BUSINESSES ||..o{ EVENTS : "business_id"
+    BUSINESSES ||..o{ PROJECTS : "business_id"
+    BUSINESSES ||..o{ REMINDERS : "business_id"
+    BUSINESSES ||..o{ TRANSACTION_ATTACHMENTS : "business_id"
+    BUSINESSES ||..o{ TRANSACTION_CATEGORIES : "business_id"
+    BUSINESSES o|..o{ TRANSACTIONS_LIVE : "business_id"
+    BUSINESSES ||..o{ VENDORS : "business_id"
+    BUSINESSES ||..o{ WORKFORCE : "business_id"
+    BUSINESSES ||..o{ WORKFORCE_ATTENDANCE : "business_id"
+    CLIENTS ||..o{ CLIENT_ALIASES : "business_id, client_id"
+    CLIENTS ||..o{ CLIENT_CONTACTS : "business_id, client_id"
+    CLIENTS o|..o{ DOCUMENTS : "business_id, client_id"
+    CLIENTS o|..o{ EVENTS : "business_id, client_id"
+    CLIENTS ||..o{ PROJECTS : "business_id, client_id"
+    CLIENTS o|..o{ REMINDERS : "business_id, client_id"
+    CLIENTS o|..o{ TRANSACTIONS_LIVE : "business_id, client_id"
+    CONTRACTOR_DETAILS o|..o{ WORKFORCE : "contractor_profile"
+    EMPLOYEE_DETAILS o|..o{ WORKFORCE : "employee_profile"
+    EVENTS ||..o{ EVENT_PARTICIPANTS : "business_id, event_id"
+    PROJECTS ||..o{ CONTRACTOR_ENGAGEMENTS : "business_id, project_id"
+    PROJECTS o|..o{ DOCUMENTS : "business_id, project_id"
+    PROJECTS o|..o{ DOCUMENTS : "business_id, project_id, client_id"
+    PROJECTS o|..o{ EVENTS : "business_id, project_id"
+    PROJECTS o|..o{ EVENTS : "business_id, project_id, client_id"
+    PROJECTS ||..o{ PROJECT_ALIASES : "business_id, project_id"
+    PROJECTS ||..o{ PROJECT_ASSIGNMENTS : "business_id, project_id"
+    PROJECTS ||..o{ PROJECT_MILESTONES : "business_id, project_id"
+    PROJECTS o|..o{ REMINDERS : "business_id, project_id"
+    PROJECTS o|..o{ REMINDERS : "business_id, project_id, client_id"
+    PROJECTS o|..o{ TRANSACTIONS_LIVE : "business_id, project_id, client_id"
+    PROJECTS o|..o{ WORKFORCE_ATTENDANCE : "business_id, project_id"
+    TRANSACTION_CATEGORIES o|..o{ TRANSACTIONS_LIVE : "business_id, category_id, transaction_type"
+    TRANSACTIONS_LIVE ||..o| LEDGER_QUESTION_JOBS : "transaction_id"
+    TRANSACTIONS_LIVE ||..o{ TRANSACTION_ATTACHMENTS : "business_id, transaction_id"
+    TRANSACTIONS_LIVE ||..o| RECEIPT_UPLOAD_QUEUE : "transaction_id"
+    USER_PROFILES ||..o{ BUSINESS_MEMBERS : "user_id"
+    USER_PROFILES o|..o{ DOCUMENTS : "uploaded_by"
+    USER_PROFILES o|..o{ TRANSACTION_ATTACHMENTS : "uploaded_by"
+    USER_PROFILES o|..o{ WORKFORCE_ATTENDANCE : "recorded_by"
+    VENDORS o|..o{ TRANSACTIONS_LIVE : "business_id, vendor_id"
+    VENDORS ||..o{ VENDOR_ALIASES : "business_id, vendor_id"
+    WORKFORCE o|..o| CONTRACTOR_DETAILS : "business_id, workforce_id, workforce_type, status"
+    WORKFORCE o|..o{ CONTRACTOR_ENGAGEMENTS : "business_id, workforce_id, workforce_type"
+    WORKFORCE o|..o| EMPLOYEE_DETAILS : "business_id, workforce_id, workforce_type, status"
+    WORKFORCE ||..o{ EVENT_PARTICIPANTS : "business_id, workforce_id"
+    WORKFORCE ||..o{ PROJECT_ASSIGNMENTS : "business_id, workforce_id"
+    WORKFORCE o|..o{ REMINDERS : "business_id, workforce_id"
+    WORKFORCE o|..o{ TRANSACTIONS_LIVE : "business_id, workforce_id"
+    WORKFORCE ||..o{ WORKFORCE_ALIASES : "business_id, workforce_id"
+    WORKFORCE ||..o{ WORKFORCE_ATTENDANCE : "business_id, workforce_id"
+    AUTH_USERS {
+        uuid id
+    }
+    FILE_JOBS {
+        text object_key
+    }
+    LEDGER_QUESTION_JOBS {
+        integer transaction_id
+    }
+    AI_CLARIFICATIONS {
+        uuid id
+        uuid business_id
+        text entity_type
+        text entity_id
+        text field_name
+        text question
+        text agent_name
+        text priority
+        text status
+        uuid assigned_to
+        uuid resolved_by
+        timestamp_with_time_zone resolved_at
+    }
+    AUDIT_LOGS {
+        uuid id
+        uuid business_id
+        text record_id
+        text operation
+        uuid changed_by
+    }
+    BUSINESS_MEMBERS {
+        uuid id
+        uuid business_id
+        uuid user_id
+        text role
+    }
+    BUSINESSES {
+        uuid id
+        text name
+    }
+    CLIENT_ALIASES {
+        uuid id
+        uuid business_id
+        uuid client_id
+        text alias
+        boolean is_verified
+    }
+    CLIENT_CONTACTS {
+        uuid id
+        uuid business_id
+        uuid client_id
+        text name
+    }
+    CLIENTS {
+        uuid id
+        uuid business_id
+        text name
+        text status
+    }
+    CONTRACTOR_DETAILS {
+        uuid id
+        uuid business_id
+        uuid workforce_id
+        text workforce_type
+        text status
+        text work_category
+    }
+    CONTRACTOR_ENGAGEMENTS {
+        uuid id
+        uuid business_id
+        uuid project_id
+        uuid workforce_id
+        text workforce_type
+        numeric agreed_amount
+        text status
+    }
+    DOCUMENTS {
+        uuid id
+        uuid business_id
+        uuid client_id
+        uuid project_id
+        text file_name
+        text object_key
+    }
+    EMPLOYEE_DETAILS {
+        uuid id
+        uuid business_id
+        uuid workforce_id
+        text workforce_type
+        text status
+        text designation
+    }
+    EVENT_PARTICIPANTS {
+        uuid id
+        uuid business_id
+        uuid event_id
+        uuid workforce_id
+        text participation_role
+    }
+    EVENTS {
+        uuid id
+        uuid business_id
+        uuid client_id
+        uuid project_id
+        text title
+    }
+    PROJECT_ALIASES {
+        uuid id
+        uuid business_id
+        uuid project_id
+        text alias
+        text alias_type
+        boolean is_verified
+    }
+    PROJECT_ASSIGNMENTS {
+        uuid id
+        uuid business_id
+        uuid project_id
+        uuid workforce_id
+        text role
+        date assigned_date
+        text status
+    }
+    PROJECT_MILESTONES {
+        uuid id
+        uuid business_id
+        uuid project_id
+        text title
+        text status
+        date due_date
+    }
+    PROJECTS {
+        uuid id
+        uuid business_id
+        uuid client_id
+        text project_name
+        text project_code
+        text area
+        text location_url
+        text status
+        text project_stage
+    }
+    REMINDERS {
+        uuid id
+        uuid business_id
+        uuid client_id
+        uuid project_id
+        uuid workforce_id
+        uuid assigned_to
+        text title
+        text priority
+        text status
+        timestamp_with_time_zone due_date
+    }
+    TRANSACTION_ATTACHMENTS {
+        uuid id
+        uuid business_id
+        integer transaction_id
+        text file_name
+        text object_key
+    }
+    TRANSACTION_CATEGORIES {
+        uuid id
+        uuid business_id
+        text name
+        text transaction_type
+        boolean requires_client
+        boolean requires_project
+        boolean requires_workforce
+        boolean requires_vendor
+    }
+    TRANSACTIONS_LIVE {
+        integer id
+        numeric amount
+        uuid business_id
+        uuid client_id
+        uuid project_id
+        uuid workforce_id
+        uuid vendor_id
+        uuid category_id
+        text transaction_type
+        text context_status
+        text classification_method
+    }
+    USER_PROFILES {
+        uuid id
+        text full_name
+    }
+    VENDOR_ALIASES {
+        uuid id
+        uuid business_id
+        uuid vendor_id
+        text alias
+        boolean is_verified
+    }
+    VENDORS {
+        uuid id
+        uuid business_id
+        text name
+        text status
+    }
+    WORKFORCE {
+        uuid id
+        uuid business_id
+        text full_name
+        text workforce_type
+        text status
+    }
+    WORKFORCE_ALIASES {
+        uuid id
+        uuid business_id
+        uuid workforce_id
+        text alias
+        boolean is_verified
+    }
+    WORKFORCE_ATTENDANCE {
+        uuid id
+        uuid business_id
+        uuid workforce_id
+        uuid project_id
+        date attendance_date
+        timestamp_with_time_zone check_in
+        timestamp_with_time_zone check_out
+        text status
+        integer break_minutes
+        uuid recorded_by
+    }
+    RECEIPT_UPLOAD_QUEUE {
+        integer transaction_id
+        text sha256
+    }

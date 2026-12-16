@@ -4,9 +4,9 @@
 
 **Purpose:** Repository context for developers and coding assistants working on the existing FastAPI backend.
 
-**Status:** Target architecture and implementation plan; not a record of completed migrations.
+**Status:** Architecture, local implementation evidence and release plan. Hosted verification is tracked separately.
 
-**Last updated:** 2026-12-11
+**Last updated:** 2026-12-16
 
 ---
 
@@ -61,11 +61,11 @@ The website is for daily operations, not deep business analytics. Advanced repor
 | Receipt extraction | Existing Azure OCR-based workflow; preserve and regression-test current request/response contracts and extraction logic |
 | Database | Supabase-hosted PostgreSQL; existing production `public.transactions_live` table |
 | Local decision model | Laya server running on an Acer laptop with Lubuntu, 6 GB RAM and a low-powered dual-core processor |
-| Frontend | Angular application to be built and connected to the existing FastAPI backend |
-| Authentication | Supabase Auth planned for application users; backend authorization and business membership checks required |
-| File storage | Undecided; Azure Blob Storage preferred provisionally, with Supabase Storage and Google Drive as alternatives |
+| Frontend | Angular preview and authenticated live modes. Live screens cover clients, projects, workforce, attendance, vendors, events, reminders, documents, categories, ledger review, agent questions and audit history. Home provides navigation. |
+| Authentication | Supabase JWT verification and the active membership profile endpoint work in local tests. Angular includes a recovery flow. Hosted verification, recovery email delivery and user provisioning remain pending. |
+| File storage | Private Azure Blob for receipts, documents and transaction attachments. Database queues persist bytes until delivery. Hosted access and recovery rehearsal remain pending. |
 | Deep analytics | Power BI planned for a later phase |
-| Voice agent | Future scope only; not currently integrated |
+| Voice agents | Confirmed on the product roadmap. Timing and provider are open. |
 
 ### Last observed production database state
 
@@ -91,7 +91,7 @@ These are historical observations, not a current database health check. Do not a
 9. Required transaction context depends on its category; NULL does not always mean incomplete.
 10. Use PostgreSQL-triggered audit logs for business data changes. Keep business events separate from audit history.
 11. Use aliases to resolve informal names; never silently merge distinct entities or automatically trust unverified aliases.
-12. Deep analytics and the conversational daily standup are deferred. Do not introduce `ai_clarifications`, `ai_classification_logs`, `standup_sessions` or `standup_session_items` as part of the current 26-table plan.
+12. Use one business-scoped `ai_clarifications` repository for questions from future agents. Resolving a question validates the target and writes the answer and business change atomically. Conversational voice, deep analytics and standup session tables remain future work.
 
 ## 4. Target system architecture
 
@@ -107,7 +107,7 @@ flowchart TD
     CTX --> LAYA[Laya local decision server]
     PARSER --> LAYA
     LAYA --> API
-    API <--> FILES[(Private file storage - provider TBD)]
+    API <--> FILES[(Private file storage including Azure Blob for receipts)]
     DB --> AUDIT[(Audit logs)]
     DB -. Future read-only reporting .-> BI[Power BI]
     DB -. Future .-> VOICE[Daily voice standup]
@@ -116,7 +116,7 @@ flowchart TD
 
 Laya inference must be asynchronous relative to receipt ingestion. An unavailable or slow local server must not prevent new transactions from being saved. Use a durable database-backed pending/retry mechanism initially; decide whether a separate queue is needed only after testing actual requirements.
 
-## 5. Target database schema — 26 application tables
+## 5. Target database schema — 27 application tables
 
 The following is the logical target schema, not executable SQL. It includes the existing `transactions_live` table. Supabase system tables such as `auth.users` and the unused legacy `public.transactions` are excluded from the count.
 
@@ -159,19 +159,25 @@ The following is the logical target schema, not executable SQL. It includes the 
 | id | uuid PK |
 | business_id | uuid FK to businesses |
 | user_id | uuid FK to user_profiles |
-| role | text: owner, admin, manager, staff |
+| role | text: owner, admin |
 | is_active | boolean |
 | created_at | timestamptz |
 
 Unique `(business_id, user_id)`. Membership determines authorization, not an editable frontend role or user metadata claim.
 
+Active owners and admins have equal create, read, update and delete permissions on supported business resources in their own business. The existing membership Data API remains read-only to browser roles. Business CRUD endpoints enforce the same tenant boundary for both roles.
+
+The business membership migration defines these three tables. Authenticated SQL roles can read their own profile, their own active memberships and the associated businesses. Trusted backend and provisioning roles handle writes. Verify grants and RLS in hosted staging before deployment.
+
 ### 5.3 Clients (3)
+
+The directory migrations implement clients, contacts, client aliases, projects, milestones, project aliases, workforce, agreements and audit history. The site operations migration adds workforce subtypes, aliases, assignments and attendance.
 
 #### `clients`
 
 - `id` uuid PK; `business_id` uuid FK.
 - `name`, `phone`, `alternate_phone`, `email`, `address`, `city`, `client_type`, `source`, `notes` text.
-- `status` text (at minimum active/inactive; lead/past lifecycle distinction is to be finalized, potentially derived from project history rather than duplicating status).
+- `status` text CHECK active/inactive.
 - `created_at`, `updated_at` timestamptz.
 
 #### `client_contacts`
@@ -213,10 +219,14 @@ Project `status` expresses whether it is currently relevant/active; `project_sta
 - `title`, `description`, `status` text; `due_date` date; `completed_at` timestamptz nullable.
 - Suggested status: pending, in_progress, completed, cancelled.
 
+The milestone table uses a same-business project foreign key. PostgreSQL sets the completion timestamp on transition to completed, retains it during edits to completed milestones, and clears it when a milestone reopens.
+
 #### `project_aliases`
 
 - `id` uuid PK; `project_id` uuid FK.
 - `alias` text; `alias_type` text (e.g. nickname, location, historical_code); `is_verified` boolean; `created_at` timestamptz.
+
+Project aliases default to unverified. The database rejects case-insensitive duplicates on the same project. Aliases shared across different projects are allowed and require disambiguation before automatic use.
 
 ### 5.5 Workforce, assignments and attendance (7)
 
@@ -240,7 +250,7 @@ Project `status` expresses whether it is currently relevant/active; `project_sta
 - `work_category`, `payment_basis` text (per_project, per_day, per_unit, fixed_amount, as applicable).
 - `default_rate` numeric(14,2) nullable; `status` text CHECK active/inactive; `notes` text.
 
-Contractor details do not need a company name or company-specific information. The parent `workforce` record represents the person. Enforce that each workforce member has exactly one appropriate subtype, never both; UNIQUE FKs alone do not enforce this. Use transaction-safe database constraints/triggers or controlled write functions. Parent and subtype statuses must be consistent; an inactive parent must not be treated as active.
+Each workforce row has exactly one matching detail row. Generated keys, deferred foreign keys and a synchronization trigger enforce subtype and status at commit, including direct SQL writes. Active workforce members are associated with the business. Active employees are currently employed and active contractors are available for engagement. The parent owns status changes. A change of type can replace an empty profile. Populated details and linked agreements are protected.
 
 #### `workforce_aliases`
 
@@ -261,7 +271,7 @@ One table connects projects to both employees and contractors. A workforce membe
 - `start_date`, `expected_end_date`, `actual_end_date` date.
 - `created_at`, `updated_at` timestamptz.
 
-Only contractor workforce records may have engagements. Current design assumes one consolidated engagement per contractor/project pair; enforce UNIQUE `(project_id, workforce_id)` if the owner confirms this rule. If independent agreements per pair or multiple allocations are needed, revisit this design before migration. No `contractor_engagement_id` in the transaction ledger under this assumption. Actual contractor payments are calculated from matching project/workforce IDs and the appropriate payment categories, not stored twice. Outstanding amount = agreed amount minus eligible recorded payments, with historical/opening balances reconciled where necessary.
+Only contractor workforce records may have engagements. Allow one agreement per contractor per project and enforce UNIQUE `(project_id, workforce_id)` in the engagement migration. Actual contractor payment totals will use eligible ledger entries after the payment categories and allocation rules are agreed. Outstanding amount = agreed amount minus eligible recorded payments, with historical/opening balances reconciled where necessary.
 
 #### `workforce_attendance`
 
@@ -271,9 +281,11 @@ Only contractor workforce records may have engagements. Current design assumes o
 - `break_minutes` integer; `notes` text; `recorded_by` uuid FK to user_profiles nullable.
 - `created_at`, `updated_at` timestamptz.
 
-Allow multiple non-overlapping attendance sessions for the same person on one day. Validate timestamps, breaks and status combinations; calculate worked hours rather than store redundant totals. Contractor absence should not be inferred merely from a missing attendance record.
+PostgreSQL excludes overlapping sessions per person, including across sites. Shifts with timestamps use Asia/Kolkata for the attendance date and can cross midnight. An open check-in reserves the interval until checkout. A date-only record covers the day. Present and half-day entries require a project. Breaks cannot exceed the shift duration. Angular calculates net hours when both times are known. Contractor absence requires an explicit record.
 
 ### 5.6 Vendors (2)
+
+Vendor and vendor alias migrations, FastAPI routes and authenticated Angular forms support directory management and audit history.
 
 #### `vendors`
 
@@ -297,7 +309,7 @@ Vendors supply materials or services, e.g. glass, hardware, plywood, laminate, a
 - `requires_client`, `requires_project`, `requires_workforce`, `requires_vendor` boolean.
 - `is_active` boolean.
 
-The category identifies payment purpose and which business entities must be known. Define categories with the owner before relying on the rules. Ensure category direction matches the transaction direction. Unique category names per business/direction are recommended.
+A category identifies payment purpose and required entity links. The database enforces unique names per business and direction, derives a missing direction from the category, and rejects contradictory directions. Deactivating a category preserves historical links and prevents new assignments.
 
 #### `transactions_live` — existing ledger, extend in place
 
@@ -319,7 +331,7 @@ The category identifies payment purpose and which business entities must be know
 | confidence | numeric |
 | created_at | timestamp without time zone (default CURRENT_TIMESTAMP) |
 
-**Proposed additional columns:**
+**Additional columns in the local ledger migration:**
 
 | Column | Type | Purpose |
 |---|---|---|
@@ -357,8 +369,8 @@ The category identifies payment purpose and which business entities must be know
 #### `transaction_attachments`
 
 - `id` uuid PK; `transaction_id` integer FK to `transactions_live.id`.
-- `file_name`, `file_type` text; `uploaded_at` timestamptz.
-- File reference: original design used `file_url`; recommended final design stores `storage_provider`, `object_key` and optional `content_type`, `size_bytes` instead of persisting expiring signed URLs. Finalize storage metadata when selecting provider.
+- File name and content type are text. The upload timestamp is recorded in `created_at`.
+- Private Blob reference uses an opaque object key, content type and byte count. Business file delivery uses a private retry queue. The receipt worker registers newly delivered, owned receipt images as attachments when business file handling is enabled.
 
 ### 5.8 Business events (2)
 
@@ -393,7 +405,7 @@ Examples: site visit, material delivery, contractor work started/completed, adva
 - `id` uuid PK; `business_id` uuid FK.
 - `client_id`, `project_id` uuid FK nullable; `uploaded_by` uuid FK to user_profiles.
 - `file_name`, `document_type` text; `created_at` timestamptz.
-- File reference: original `file_url` proposal is subject to the same provider/object-key refinement as transaction_attachments.
+- Private Blob object key, content type and byte count. Authenticated FastAPI download enforces business membership. File bytes and deletion requests are durably queued.
 
 Document types include quotations, invoices, agreements, drawings, project photographs and supporting documents. Dedicated quotation/invoice tables are deferred.
 
@@ -420,7 +432,13 @@ Document types include quotations, invoices, agreements, drawings, project photo
 
 Implement reusable PostgreSQL row triggers for INSERT/UPDATE/DELETE across audited tables, excluding audit_logs itself. Record old/new snapshots atomically with the original change, skip no-op updates where appropriate, and avoid recursive trigger writes. Restrict reads and make logs append-only to normal app users; database administrators are not inherently prevented from changing them. Redact secrets and unnecessary sensitive values. Identify actors through trusted authentication/request context; do not trust actor IDs sent directly by clients. Direct SQL may have no app user identity and must be recorded accordingly. Audit history starts when triggers are installed; past changes cannot be reconstructed reliably.
 
+### 5.12 Agent questions (1)
+
+`ai_clarifications` records the business, agent, entity type, entity ID, field, original value, question, context, suggestion, confidence, priority, assignee and resolution. Entity IDs use text to represent both integer ledger keys and UUID directory keys. Assignees and resolvers reference memberships in the same business. A partial unique index allows one pending question per entity field. The API registry defines writable targets and validates against each domain's schema and constraints. The API rejects stale answers. Owners and admins can dismiss obsolete questions, and accepted answers record actor, value and time in the same transaction as the target update. A private job queue reconciles missing ledger context after commit.
+
 ## 6. Relationship diagram
+
+See the [data architecture diagrams](docs/data-architecture/README.md) for an ERD of the locally reproduced migration schema and a separate full target ERD with editable Mermaid sources.
 
 ```mermaid
 erDiagram
@@ -473,6 +491,9 @@ erDiagram
     CLIENTS o|--o{ DOCUMENTS : related_to
     PROJECTS o|--o{ DOCUMENTS : related_to
     USER_PROFILES o|--o{ DOCUMENTS : uploaded_by
+    BUSINESSES ||--o{ AI_CLARIFICATIONS : owns
+    BUSINESS_MEMBERS o|--o{ AI_CLARIFICATIONS : assigned_to
+    BUSINESS_MEMBERS o|--o{ AI_CLARIFICATIONS : resolved_by
     BUSINESSES o|--o{ AUDIT_LOGS : scoped_to
 ```
 
@@ -518,6 +539,8 @@ Use a deterministic parser for labelled fields, normalization and exact code/ali
 
 ## 8. Transaction context completeness
 
+Owners and admins configure categories per business, including direction and four required-entity flags. Category creation is explicit. The matrix below gives possible examples. Split payments remain deferred.
+
 Not every transaction needs all four entity links. Define rules through `transaction_categories`; these are proposed defaults to verify with the owner:
 
 | Category | Project | Client | Workforce | Vendor |
@@ -539,7 +562,7 @@ Not every transaction needs all four entity links. Define rules through `transac
 - `complete`: required category/direction and applicable entity links validated.
 - `failed`: technical error; transaction still saved and eligible for retry/review.
 
-Compute missing required fields dynamically rather than storing another `missing_fields` column. Unknown category/direction must be reviewed, not treated as complete. Recompute status whenever relevant context or category rules change. Current manual review uses transactions_live directly; no AI clarification table is required.
+The database validates category direction, derives the project client, and recomputes completeness on ledger writes and changes to category requirements. Manual review operates on the integer ledger row. With the question worker enabled, missing category and required links create pending questions after commit. Supplying the project also satisfies the client requirement. Unowned legacy rows stay outside business queries until a verified ownership backfill.
 
 ## 9. Laya integration — current AI scope
 
@@ -621,6 +644,10 @@ The IDs and context above are examples, not verified business data. In productio
 
 ## 10. Angular frontend scope
 
+The Angular frontend lives in the sibling directory `D:\frontend` and has its own private GitHub repository, [MG-OS-FRONTEND](https://github.com/AshruthKadira/MG-OS-FRONTEND). The first implementation ports the nine supplied Stitch screens into routed feature components with a shared screen component and locally compiled design tokens. Preview data and actions are local to the browser. Live configuration uses Supabase sign-in and a bearer-token API client. Live operations depend on the backend's JWT validation, authorization and business endpoints.
+
+Live sign-in opens the Home Dashboard with the Stitch workspace navigation and business-scoped metrics, cash flow chart, active projects and activity for the current India business day. The dashboard reports 30-day financial totals and excludes transactions whose direction is unknown. Pending reminders and clarification counts come from the business records. The selected business carries across live routes during the session. Projects use cards and support maps, locality, codes, aliases, milestones and independent stage/status. Workforce includes type-specific profiles, aliases, assignments, agreements and attendance. Cash Flow manages categories and the ledger. Needs Context exposes incomplete entries, pending agent questions and answered history. Business Activity includes an event timeline, participants, reminders, files and audit history. Runtime configuration can also load the original design preview with example data.
+
 Desktop-first, mobile-friendly operations application. Use simple UI for the owner, searchable selectors and verified aliases. Maintain an operational home dashboard rather than replicating Power BI.
 
 | Module | Core functionality |
@@ -644,19 +671,25 @@ Needs Context should allow users to resolve fields independently, save partial c
 
 ## 11. FastAPI development approach
 
-Inspect the actual repository before moving files. The following module layout is a suggested direction, not the current filesystem layout:
+The owner approved the following feature-first target layout. Preserve `azure_app:app` as the deployment entry point when introducing the application package.
 
 ```text
-backend/
+repo-root/
+  azure_app.py            # Azure ASGI entry point
   app/
-    main.py
-    core/                 # config, DB connections, authorization, logging
-    modules/              # clients, projects, workforce, vendors, transactions,
-                          # attendance, events, documents, reminders, audit
-    services/             # context_builder, parser, classification, laya, storage, ocr
-    integrations/         # apple_shortcuts, supabase, azure
-  migrations/            # version-controlled database changes
-  tests/                 # unit, integration, regression
+    main.py               # assemble routers and worker lifespan
+    core/                 # config.py, db.py, auth.py (FastAPI dependencies)
+    modules/
+      transactions/       # router, schemas, service, repository, receipt parser, image worker
+      users/              # application profiles
+      businesses/         # memberships and role authorization
+      classification/     # context building, parsing and alias resolution
+      voice/              # voice workflows and user confirmation
+                          # add other business modules as each workflow ships
+    integrations/         # azure_ocr.py, azure_blob.py, supabase_auth.py, laya.py
+      voice/              # provider-specific voice clients
+  supabase/migrations/
+  tests/                  # group tests by business feature
 ```
 
 Keep existing OCR/ingestion endpoints compatible. Add new versioned APIs for business CRUD, aliases, assignments, engagements, transaction filtering/context review, categories, events, attendance, documents and audit. Suggested future endpoints (not existing guarantees):
@@ -669,6 +702,8 @@ Keep existing OCR/ingestion endpoints compatible. Add new versioned APIs for bus
 - `GET /context/business` and transaction-specific context endpoints restricted to appropriate backend/admin users.
 
 Use FastAPI OpenAPI as the contract for Angular; consider generating typed TypeScript clients. Enforce authorization on the backend for every resource. Do not treat Angular guards as a security boundary.
+
+The authenticated API is scoped under `/api/v1/businesses/{business_id}`. See OpenAPI for the dashboard, directory, attendance, assignment, profile, category, event, participant, reminder, ledger, file and clarification routes. `GET /dashboard` returns live metrics, chart buckets, active project summaries and today's events for the selected business. `PATCH /transactions/{integer_id}` updates only context. Web users and future agents submit answers to `POST /clarifications/{id}/resolve`. Audit history is read-only. Every operation verifies active membership within its database transaction.
 
 ## 12. Environments, security and deployment
 
@@ -685,15 +720,25 @@ Never use production database credentials in test environments. Use synthetic or
 
 The repository supports receipt inserts into `transactions_dev` through `TRANSACTIONS_TABLE` in an isolated development database. The production default is `transactions_live`. A local FastAPI instance and isolated PostgreSQL database were started for the first Shortcuts test. Receipt upload validation and hosted development deployment are pending.
 
-The local launcher binds to the PC's configured Wi-Fi address on port 8000. To use an isolated local cluster with the current upstream backend, configure the cluster for TLS and set `DATABASE_URL` to its development connection URI.
+The backend README lists the development settings for the ignored `.env`. Angular deployments on a separate origin require explicit `CORS_ALLOWED_ORIGINS`. `GET /health` reports liveness and `GET /ready` runs a read-only database connectivity check.
+
+The local integration launcher in [dev/local](dev/local/README.md) uses a separate Supabase PostgreSQL instance, local Auth, Azurite, and a synthetic OCR service. It serves live Angular and FastAPI together at http://127.0.0.1:8010. The generated development environment selects local `public.transactions_live` so the full migration set and application ledger work together.
+
+Running `serve` again reports an existing ready local app. If another process occupies port 8010 or 8011, the launcher reports the conflict before building Angular.
 
 For a PowerShell foreground session with the development settings in `.env`, run `python -m uvicorn azure_app:app --host 127.0.0.1 --port 8000` from the repository root. Substitute the current Wi-Fi address for `127.0.0.1` when testing from an iPhone. Direct execution of `.local-dev/run.py` requires the repository root on Python's import path and redirects output to `.local-dev/api.log`.
 
-FastAPI requires a PostgreSQL connection string through `DATABASE_URL`. The upstream connection enforces TLS and uses a ten-second connection timeout. Set `TRANSACTIONS_TABLE=public.transactions_dev` in the local `.env`. Read-only inspection found that the existing Supabase dev table shares a project with the production ledger. Use an isolated dev database by default. A shared-project connection requires an explicit decision and a login restricted to the dev table.
+FastAPI requires a PostgreSQL connection string through `DATABASE_URL`. The connection requires TLS by default and uses a ten-second connection timeout. The local integration environment can explicitly disable TLS for a numeric loopback address. The receipt-only local setup can select `public.transactions_dev`. Read-only inspection found that the existing Supabase dev table shares a project with the production ledger. Use an isolated dev database by default. A shared-project connection requires an explicit decision and a login restricted to the dev table.
 
 Percent-encode reserved characters in the password portion of `DATABASE_URL`, including `@` as `%40`. Keep the `@` before the hostname as the delimiter and require TLS for hosted development connections.
 
 Set `TRANSACTIONS_TABLE=public.transactions_live` in the production Azure App Service environment. The setting selects the insert table within the already configured database. The production database connection must reach the database containing that table, and its role must be able to insert into it.
+
+Hosted status observed on 2026-12-15. The `mahendra-os` frontend App Service had a successful GitHub deployment and returned Azure's `403 Site Disabled` even after the owner reported starting it. Inspect **Properties → Site status** for Azure's reason and check the App Service plan quotas and subscription state if the site remains disabled. For Linux Node App Service, serve the Angular build under `dist/mahendra/browser` with SPA fallback. The checked-in `npm start` launches Angular's development server.
+
+The public `mg-backend` OpenAPI document still describes the receipt-only routes. The authenticated operations API is on the backend review branch. Verify the review branch and migrations in staging before routing the hosted frontend to it. The current frontend configuration uses preview data. Once the live API is ready, set the frontend runtime `apiBase`, Supabase project URL and publishable key, and allow the exact frontend origin through backend CORS.
+
+For integrated operations, use `public.transactions_live` inside an isolated database. Set `RECEIPT_BUSINESS_ID` to an explicitly provisioned business to assign new receipts. Enable `LEDGER_QUESTIONS_ENABLED=true` to process the private missing-context queue, and enable business files only after provisioning private Blob access. Older, unowned records require a separately reviewed ownership backfill.
 
 Suggested environment configuration names (adapt to current code rather than rename working secrets blindly):
 
@@ -723,13 +768,19 @@ No real keys, passwords, connection strings or private model server URLs belong 
 - Enforce business isolation in API queries and cross-entity references, including child records, aliases and attachments.
 - Test unauthenticated access, cross-business access, role restrictions, audit immutability and private file access.
 - Validate Supabase user tokens server-side and use trusted membership/role records.
+- Proposed JWT flow for the Angular application: Supabase Auth issues and refreshes user access tokens. Angular sends the access token as a bearer token. FastAPI dependencies in `app/core/auth.py` use a verifier in `app/integrations/supabase_auth.py` and check active business membership and permissions before querying business data. The existing Shortcut uses its ingestion API key.
+- `SUPABASE_URL` selects the trusted project issuer. FastAPI validates asymmetric ES256 or RS256 signatures against the issuer's JWKS and requires the authenticated audience. `GET /api/v1/me` resolves active membership roles from PostgreSQL. Legacy shared-secret signing projects require a signing-key migration before using this path.
 - Review database functions, views, triggers, grants and migrations for least privilege. Restrict audit access and avoid exposing privileged functions to public API roles.
 - Use backups with tested restore, TLS, explicit CORS origins, input validation and log redaction.
 - Maintain regression tests and controlled CI/CD; deploy only after passing test environment checks.
 
 ## 13. File storage decision
 
-Provider is not finalized. Azure Blob Storage is a provisional preference because the backend is already on Azure; compare Supabase Storage and Google Drive against storage volume, cost, access control, lifecycle, backup and usability requirements before deciding.
+New receipts go to Azure Blob Storage account `mgstorageaccount`, container `transactions`, after PostgreSQL commits the transaction. Enable archiving through `RECEIPT_BLOB_ACCOUNT` after applying the ledger-specific migration. Use separate storage for development.
+
+`POST /extract-receipt` keeps the Shortcut contract of an `x-api-key` header and a raw image or multipart upload in the `image` or `file` field. HTTP 200 returns exactly `message`, `data`, and `confidence`, including when Blob archiving is enabled. When enabled, the route commits the ledger row and temporarily queues the original bytes in a private PostgreSQL schema. The background worker sees only committed rows. It retries Blob delivery with backoff across app restarts and clears the queued bytes after confirmation. Identical image bytes acknowledge the existing receipt without returning its stored data or assigning it to a different business. Different images of one payment still require a business deduplication rule. The queue is operational infrastructure, outside the 27 application entities.
+
+Business documents and transaction attachments share the configured private Blob container, with unique business-scoped object keys. `BUSINESS_FILES_ENABLED=true` enables their upload/delivery after migration. Original archived receipt attachments are retained with the ledger entry. Hosted access and backup restore require staging verification.
 
 The backend should authorize file operations, store binaries in private object storage, and store durable object keys and metadata in PostgreSQL. Generate short-lived authorized access URLs when needed. Never store expiring access URLs as permanent references. Add validation for file size, content type, safe names and access permissions. Decide cleanup/recovery for partially completed uploads and deleted files.
 
@@ -768,7 +819,7 @@ Use a provider-neutral storage interface in FastAPI so changing provider does no
 3. Workforce, employee_details, contractor_details, workforce_aliases.
 4. Project assignments, contractor engagements, workforce attendance.
 5. Vendors and vendor_aliases.
-6. Transaction categories, additive migration of transactions_live, transaction attachments.
+6. Add configurable categories and extend transactions_live in place. Queue missing-context questions after commit. Add transaction attachments. Split-payment allocations remain deferred.
 7. Events, event participants, reminders, documents.
 8. Audit logging, constraints, indexes, RLS and grants as part of the migrations before application access is enabled.
 
@@ -796,15 +847,21 @@ A historical mention of a person does not establish employment status, a site as
 
 ## 16. Future plans — explicitly outside current scope
 
-### Daily voice agent
+### Voice agents
+
+Voice agent integration is planned. The daily standup below is a proposed use case.
 
 The eventual evening standup should retrieve that day's incomplete transactions plus relevant unresolved items. Ask only for missing or uncertain business context. The owner will commonly use client aliases, project locations and workforce/vendor nicknames. Resolve these against the actual database and read back canonical client, project, workforce/vendor and payment purpose. Obtain explicit confirmation before persisting context through the same validated FastAPI APIs and audit triggers. Allow unknown or skipped responses and carry unresolved items forward. Later it may also capture attendance and significant business events.
 
-A conversational model/provider, speech stack, session management and privacy/retention policy are not selected or implemented. No voice-specific database tables are part of the current 26-table schema. Add them later only if session tracking or clarification history is actually required.
+The general clarification repository can serve a future voice client through the validated API. Conversational provider, speech, session management and retention policy remain open.
 
 ### Power BI
 
 Connect Power BI to PostgreSQL through a dedicated read-only reporting role and controlled reporting views. Planned deep analysis: cash flow trends, project profitability, expense categories, contractor dues, workforce utilization, vendor concentration, client/geographical growth and classification performance. Separate cash flow from actual accounting profit; reliable profitability requires complete cost/revenue allocation, historical reconciliation and handling of shared costs.
+
+### Sellbird outreach evaluation
+
+A proposed standalone trial would use Sellbird to identify residential architecture or design firms in one service area and review candidates for installation partnerships. Keep early prospects in Sellbird. If a prospect becomes a client, the owner can use the existing client form and record Sellbird as the source. Local coverage and contact quality still need a field trial. Sellbird documents mailbox setup in its own dashboard under Set up > Inboxes > Add inbox. Provider credentials belong in the standalone Sellbird installation.
 
 ### Other possible enhancements
 
@@ -815,11 +872,11 @@ Quotations/invoices, payment schedules, procurement/material tracking, multi-ent
 - Existing Azure deployment and repository code have not yet been validated against the current workflow.
 - Test environment hosting, cost, CI/CD and database migration tooling must be finalized after inspecting the actual repository and infrastructure.
 - Current production RLS/grants and historical database quality must be rechecked. Fix permissions safely without breaking Apple Shortcuts.
-- Decide client status/stage semantics, actual transaction category taxonomy and required context rules with the owner.
+- Configure actual business category names, directions and required links during onboarding. The schema ships without seeded financial classifications.
 - Verify existing receipt timestamp timezone, amount semantics, direction, payment identifiers, and original OCR confidence usage.
-- Confirm whether one contractor/project engagement is sufficient and whether single transactions commonly cover multiple projects or recipients.
+- Split payments and allocation rules are deferred.
 - Define the authoritative status/provenance strategy for partially human-verified fields and reliable async job retry behavior before automatic writes.
-- Select storage provider and finalize file metadata columns; decide handling of existing files, if any.
+- Verify hosted staging delivery with managed identity and a private container for receipts and business files. Decide how to reconcile older blobs and legacy ownership before backfill.
 - Verify Laya's actual request/response format, supported context size, model version, latency, private connectivity and empirical classification precision before production automation.
 - The 90% threshold is a proposed acceptance policy, not proven accuracy. Evaluate against verified examples.
 - Exact SQL migration scripts, API contracts and RLS policies are not delivered by this context document; implement and test them separately.
@@ -992,3 +1049,172 @@ Copy this template for each task or coherent set of changes. Use `None` or `Not 
 - **Changes:** Removed `.env.dev.example`, the development environment template. Updated `README.md` and Sections 11, 12 and 19 of `context.md` to document local configuration through the ignored `.env`.
 - **Database and API impact:** Documentation and template removal only. Runtime settings, database behavior, and deployment workflows are unaffected.
 - **Validation:** Checked the PR diff for template paths and the current setup instructions for stale references. Application tests were outside this documentation-only change.
+
+### 2026-12-12 — Restore post-commit receipt archiving in the current checkout
+
+- **Status.** Implemented locally after finding that the current clone on `main` contained the earlier merged development configuration and lacked the uncommitted archiving work.
+- **Decision.** Commit the receipt row and temporary image together in PostgreSQL. Upload the original image to the owner's private Azure container only after commit and retry against the committed row.
+- **Files.** `routes.py` handles receipt inserts and replays. `services/receipt_images.py` processes the queue and uploads to Blob Storage. `main.py` manages worker lifecycle. `config.py` and `requirements.txt` wire storage settings and SDK dependencies. `supabase/migrations/20261211193147_receipt_image_uploads.sql` creates the queue. `tests/test_receipt_images.py` and `pytest.ini` cover ingestion and delivery. `.gitignore` excludes CLI cache. `README.md` documents activation. Sections 2, 4, 13, 17 and 19 of `context.md` reflect the storage decision.
+- **Database and API impact.** The migration adds a private queue linked to the existing integer ID and preserves the ledger schema and historical rows. The archive setting enables the additive `transaction_id` and `image_upload_status` response fields.
+- **Validation.** Six tests passed using disposable local PostgreSQL and the cached Azure SDK with Blob calls mocked. They checked commit failure, retry, startup recovery, concurrent identical submissions, legacy response compatibility and create-only Blob delivery. The approval service declined the package download because of a usage limit. Local cached wheels provided the SDK without a download. Hosted storage delivery was outside the local checks.
+- **Rollout.** Hosted staging validation, production migration and activation remain pending. No production settings, resources or rows were modified.
+
+### 2026-12-12 — Discuss backend directory layout
+
+- **Proposed.** Group FastAPI code by business module and keep provider clients separate. Section 11 of `context.md` records how the suggested layout maps to the existing repository.
+- **Scope and validation.** Reviewed the current file tree and application entry points. Only `context.md` changed for this discussion. No files were moved, runtime tests run, or database or API changes made. Owner review is pending.
+
+### 2026-12-12 — Discuss user JWT authentication
+
+- Proposed the Angular, Supabase Auth and FastAPI responsibilities in Section 12 of `context.md`. Inspected the current API key dependency in `routes.py` and reviewed Supabase JWT documentation. This is a design proposal. JWT implementation and runtime validation are pending. No API or database changes.
+
+### 2026-12-12 — Review the owner's layered backend proposal
+
+- Compared the proposed routes, controllers and shared helpers with the receipt handler, upload worker and database context manager. Section 11 of `context.md` records the alternative for discussion. Only documentation changed. Runtime tests were outside this design review. The final layout and any refactor remain pending.
+
+### 2026-12-12 — Recommend the feature-first target tree
+
+- Updated the example tree in Section 11 of `context.md` after checking the current checkout. The proposed structure keeps one router per category and puts receipt persistence and delivery together. The owner has yet to approve a refactor. Documentation only, with no API, database or deployment changes.
+
+### 2026-12-12 — Approve the backend directory layout
+
+- Section 11 of `context.md` records owner approval of the existing feature-first proposal. The refactor remains pending. Documentation only, with no runtime, API or database changes.
+
+### 2026-12-12 — Confirm voice agents on the roadmap
+
+- Updated Sections 2 and 16 of `context.md` to record the owner's direction. Timing and implementation remain open. Documentation only, with no API or database changes.
+
+### 2026-12-12 — Include voice in the backend layout
+
+- Updated Section 11 of `context.md` to place voice workflows alongside the other feature modules and provider clients under integrations. The existing business modules own the operations invoked by voice. Reviewed the target tree and current repository files. Implementation remains future work. Documentation only.
+
+### 2026-12-12 — Build the Angular frontend from the Stitch export
+
+- **Scope.** Created `D:\frontend` outside the FastAPI checkout. Frontend changes include nine routed feature templates and their interactions in `src/app/features/`, shared screen behavior and the live status view in `src/app/shared/`, session and API handling in `src/app/core/`, routes and bootstrap files, compiled Tailwind configuration, runtime config, the supplied design reference, setup docs and Playwright tests. Section 10 records the integration status.
+- **Database and API impact.** Preview actions are local. The configured live path signs in through Supabase and probes FastAPI with a bearer token. Live operation screens require business endpoints and server-side authorization. No backend runtime, production database, or deployment changes.
+- **Validation.** Angular 22.3.3 production build passed. All 13 Edge Playwright cases passed after iteration. All nine templates matched the source screen text and CSS class sequences. Browser cases use the preview and an unauthenticated live configuration. Live authentication and end-to-end business data remain unverified.
+
+### 2026-12-12 — Assess implementation and add operational probes
+
+- **Implemented locally.** The existing Azure entry point loads the receipt API. The receipt archive has a local migration and worker. Angular has nine routed screens with preview interactions, a Supabase sign-in call and a bearer-token client. Live operations use a shared status view.
+- **Pending.** The working tree contains the receipt archive migration. The remaining business schema, API JWT authorization, tenant-scoped endpoints, live screen integration, document workflows and Laya remain open. Hosted staging, recovery rehearsal and deployment remain unverified.
+- **Files and impact.** `config.py`, `main.py` and `app/modules/health/router.py` add two GET routes and configured CORS. `.env.example` and `README.md` describe isolated setup. `tests/test_health.py` covers the probes and `tests/test_receipt_images.py` repairs the commit-failure fixture. `decisions.md` records implementation order. Sections 2, 12 and 19 of `context.md` record the assessment. The probes require no schema changes.
+
+### 2026-12-12 — Add business identity and the authenticated profile
+
+- **Schema.** `supabase/migrations/20261212123840_business_membership.sql` adds businesses, profiles linked to Supabase Auth, and active or inactive memberships. Authenticated roles receive scoped reads. The migration has no ledger dependency.
+- **API and frontend.** `app/integrations/supabase_auth.py` verifies Supabase asymmetric JWTs using `PyJWT[crypto]` pinned in `requirements.txt`. `app/core/auth.py` handles bearer requests. `app/modules/users/router.py` adds `GET /api/v1/me`. `main.py`, `config.py`, `.env.example` and `README.md` wire and document the feature. The sibling frontend changes are `src/app/core/backend.ts`, `src/app/shared/live-operations.ts`, `public/config.json`, `README.md` and `tests/screens.spec.ts`. They use the authenticated profile endpoint on live routes and define the connection settings. `decisions.md` and Sections 2, 5, 10, 12 and 19 of `context.md` record the implementation.
+- **Validation.** Sixteen Python tests passed, including the receipt and probe regressions and the signed token cases in `tests/test_user_auth.py`. `tests/sql/business_membership.sql` passed against disposable local PostgreSQL with Supabase role and Auth stand-ins. It checked active member isolation, non-member and anonymous reads, escalation denial, unique membership and the Auth user foreign key. Fifteen Angular Playwright cases passed, including bearer-header, active profile and access-denied checks using intercepted responses. The Angular production build passed.
+- **Remaining.** Owner-controlled account provisioning, reset UI, hosted JWKS and RLS verification, database role provisioning, audit triggers, and the rest of the business modules. No deployment or production migration ran.
+
+### 2026-12-12 — Add backend CI checks
+
+- `.github/workflows/backend-checks.yml` runs Python syntax checks, pytest and the membership policy SQL against an ephemeral PostgreSQL service. `decisions.md` and this section of `context.md` record the scope. Local YAML parsing, Python syntax checks, pytest and the PostgreSQL policy test passed. The GitHub-hosted job is unverified. The workflow has no external database or deployment credentials.
+
+### 2026-12-12 — Confirm business roles, client status and agreements
+
+- **Decisions.** Owners and admins have equal business CRUD within their own business. Clients use active or inactive status. One agreement is allowed per contractor per project. Payment categories and split payments remain deferred.
+- **Files and impact.** Updated the locally tested membership migration, `supabase/migrations/20261212123840_business_membership.sql`, to accept the two roles. Updated the profile contract in `app/modules/users/router.py` and the sibling frontend type in `src/app/core/backend.ts`. Updated `tests/test_user_auth.py` and `tests/sql/business_membership.sql`. Recorded the decisions in `decisions.md` and Sections 5 and 17 of `context.md`. Client and engagement constraints will ship in their respective migrations.
+- **Validation.** Nine authentication tests passed. The disposable PostgreSQL policy test passed, including denial of unsupported roles and isolation between businesses. Angular TypeScript checking passed. Hosted changes remain pending.
+
+### 2026-12-12 — Implement tenant-scoped directories and client workflow
+
+- **Database.** `supabase/migrations/20261212131813_business_directories.sql` adds the client, project, base workforce, agreement and audit tables. `supabase/migrations/20261212132420_client_contacts_and_aliases.sql` adds client contacts and verifiable aliases. Composite foreign keys enforce tenant ownership and contractor eligibility. The agreement unique constraint prevents multiple agreements for one pair. Audit triggers record directory changes and omit contact information, addresses and notes from snapshots. These migrations leave the ledger schema alone.
+- **API.** `app/core/business_access.py` scopes each operation to a locked active membership. `app/modules/directories/schemas.py`, `repository.py` and `router.py` expose CRUD with matching permissions for owner and admin. `app/modules/audit/router.py` exposes read-only history. `main.py` registers the routers.
+- **Angular.** In the sibling directory, `src/app/core/backend.ts`, `src/app/features/clients/live.ts`, `src/app/features/clients/live.html`, `src/app/features/clients/related.ts`, `src/app/features/clients/related.html`, `src/app/routes.ts` and `src/app/shared/live-operations.ts` wire the live client, contact and alias workflows. The preview uses the existing Stitch templates. The live view uses the same design tokens and separate Angular forms templates.
+- **Validation and documentation.** `tests/test_directories.py` passed API and policy checks with synthetic records and a disposable local database. `tests/sql/business_membership.sql` supports roles already installed in the isolated test cluster. The browser test in the sibling `tests/screens.spec.ts` passed client CRUD, contact management and alias verification using intercepted responses. An editor label was given an explicit association after the first browser run could not locate the status field by its accessible name. `README.md`, `decisions.md` and Sections 2, 5, 10, 11 and 19 of `context.md` record the work.
+- **Remaining.** Project, workforce and agreement CRUD are foundational and need live screens, subtype rules, assignments and related workflows. User provisioning, vendors, events, attendance, reminders, ledger context, documents, dashboard, Laya and hosted deployment gates remain open. No production changes executed.
+
+### 2026-12-12 — Add Angular password recovery
+
+- **Decision and changes.** Use Supabase recovery email with an exact same-origin `/reset-password` callback. Show the new-password form after the Supabase recovery event. Sibling frontend changes are `src/app/core/session.ts`, `src/app/routes.ts`, `src/app/features/login/screen.html`, `src/app/features/login/reset-password.ts`, `tests/screens.spec.ts` and `README.md`. Sections 2 and 19 of `context.md` record the change. No backend credential or schema changes.
+- **Validation.** All eighteen Playwright cases passed after the recovery forms exposed validity as signals for zoneless change detection. The reset tests intercept the Supabase email request and callback account calls.
+- **Remaining.** Hosted recovery email delivery and callback configuration require a separate Supabase staging environment.
+
+### 2026-12-12 — Add vendor and vendor alias APIs
+
+- `supabase/migrations/20261212132930_vendors_and_aliases.sql` adds vendors and tenant-scoped aliases. Aliases default to unverified and reject duplicates for the same vendor. RLS and audit triggers match the client directory. `app/modules/directories/schemas.py`, `repository.py` and `router.py` provide the versioned CRUD routes and vendor filter. `tests/test_directories.py` tests the vendor and alias API. `README.md`, `decisions.md` and Sections 5, 11 and 19 of `context.md` record the change.
+- Nineteen Python tests passed using the disposable database, including cross-business vendor link rejection and the receipt regressions. Live Angular vendor integration, hosted migration and validation remain pending.
+
+### 2026-12-13 — Connect the live project directory and project details
+
+- **Database and API.** `supabase/migrations/20261213023056_project_milestones_and_aliases.sql` adds tenant-scoped milestones and verifiable project aliases with the directory RLS and audit triggers. The milestone trigger records completion and reopening. `app/modules/directories/schemas.py`, `router.py` and `repository.py` expose paginated CRUD under `project-milestones` and `project-aliases`, with `project_id` filtering where applicable. The transaction ledger is outside the migration.
+- **Angular.** Sibling files `src/app/features/projects/live.ts`, `live.html`, `details.ts`, `details.html` and `project-api.ts` add the project directory, searchable client assignment, location and stage editing, milestone editing and alias verification. `src/app/core/backend.ts`, `src/app/routes.ts` and `src/app/shared/live-operations.ts` connect the API and navigation. Live views use the existing theme tokens and separate Angular templates. The Stitch preview remains available.
+- **Validation.** Twenty backend tests passed. `tests/test_directories.py` covers cross-business project references, milestone completion preservation and reopening, alias verification and duplicate rejection, and referenced-record deletion protection. Nineteen Playwright cases passed including the project and related-record workflow with intercepted API calls in sibling `tests/screens.spec.ts`. The Angular production build passed.
+- **Documentation and remaining work.** Updated `README.md`, `decisions.md` and Sections 2, 5, 10, 11 and 19 of `context.md`. Project assignments, workforce subtype details, agreements UI, project documents and hosted verification are pending. Local testing exercised the migrations in disposable PostgreSQL. No production deployment or data changes occurred.
+
+### 2026-12-13 — Publish current and target relationship diagrams in the repository
+
+- **Files.** Added `docs/data-architecture/README.md`, editable `current.mmd` and `target.mmd` sources, and rendered `current.svg` and `target.svg` diagrams. Linked them from Section 6 of `context.md`.
+- **Decision.** The current diagram uses actual foreign keys from the migration reproduction. The target diagram retains the approved application model and marks categories as deferred. Audit identifiers and the receipt queue are described alongside the diagrams.
+- **Validation and impact.** Applied all repository migrations to a disposable PostgreSQL database with the documented receipt ledger and an Auth stand-in. Inspected 17 tables and 17 foreign keys, then removed the test database. Both Mermaid sources rendered and the visual output was inspected. This was documentation work. The hosted schema was outside the inspection and there were no application, API or production changes.
+
+### 2026-12-13 — Reconcile the shared architecture discussion with the repository
+
+- **Findings.** The later design in the discussion keeps one ledger, `public.transactions_live`. Workforce covers employees and individual project contractors, with vendors separate. A contractor agreement links the project and workforce member directly. The project and workforce links also provide the future payment trace. Database triggers capture audited changes. Laya follows verified alias matching and feeds manual review when context stays unresolved. The voice agent and Power BI stay on the roadmap.
+- **Scope.** Updated Sections 8, 14 and 19 of `context.md` to carry the owner's later deferral of categories and split payments into the ledger implementation order. The existing diagrams remain applicable. No application, API, migration or production changes.
+- **Validation.** Compared the later decisions in the shared conversation with the repository migrations, architecture notes and decision log. Existing migrations enforce tenant-scoped directory links and the contractor agreement uniqueness rule. Ledger enrichment, workforce subtypes, assignments, attendance and Laya remain pending. Runtime tests were outside this design review.
+
+### 2026-12-13 — Implement site operations and the business-wide agent question workflow
+
+- **Owner decisions.** Enrich the integer-keyed `public.transactions_live` ledger in place. Add per-business categories and configurable required links. Defer split payments. Keep project activity independent of project stage. Use the shared clarification repository for questions from any supported agent.
+- **Database.** Added `supabase/migrations/20261213141614_site_operations.sql`, `20261213141617_agent_questions.sql`, `20261213141737_ledger_context.sql` and `20261213141820_business_activity.sql`. They cover workforce profiles, attendance, assignments, aliases, ledger classification, agent questions and operational records. Tenant-scoped references protect business links. Private queues support post-commit file delivery and missing-context questions. Existing unowned receipts require verified business attribution.
+- **API.** Updated `config.py`, `main.py`, `routes.py`, `services/receipt_images.py`, `app/core/business_access.py` and `app/modules/directories/{router,schemas,repository}.py`. Added `app/modules/ledger/router.py`, `app/modules/files/router.py` and `app/modules/clarifications/{router,worker}.py`. Members can manage site operations and ledger context, record manual transactions, and answer questions through validated domain updates with an audit trail. Receipt image persistence follows the ledger commit.
+- **Angular.** Updated sibling `D:/frontend/src/app/core/backend.ts`, `routes.ts`, `features/projects/live.{ts,html}`, `shared/live-operations.ts`, `shared/operation-forms.ts`, `shared/operations-screen.{ts,html}` and generated `src/generated.css`. Live screens support project locations and alias search, workforce, attendance, ledger categories, missing-context questions and business operations. Browser coverage is in `D:/frontend/tests/{operations,screens}.spec.ts`. The frontend is outside the backend Git checkout.
+- **Documentation.** Updated this `context.md`, `decisions.md`, `README.md` and `docs/data-architecture/{README.md,current.mmd,current.svg,target.mmd,target.svg}`. The migration-based ERD includes the authentication fixture and three private queues. The target ERD shows the application model.
+- **Rollout.** Local implementation only. Hosted migration rehearsal, verification of historical receipt ownership, private Azure delivery, production authentication and deployment remain outstanding. Voice and Laya integrations remain future work.
+- **Validation.** All 24 backend tests passed, including the new cases in `tests/test_directories.py`. All 22 Playwright tests passed with one worker after two timeouts during an earlier concurrent run. The Angular production build succeeded. A separate browser smoke test used the production bundle, signed JWT, FastAPI and disposable PostgreSQL to create a category and ledger entry, answer a pending question, and verify the remaining vendor requirement and verifier ID. Reproduced 31 tables and 63 foreign keys and rendered both diagrams. Azure delivery tests used a storage double.
+
+### 2026-12-13 — Reproduce the application stack for local integration testing
+
+- **Decision.** Use a separate Supabase CLI PostgreSQL database with the same `public.transactions_live` table name as Azure. Rebuild the documented legacy schema and then apply the repository migrations in order. Seed a synthetic business and owner through local Supabase Auth. Use Azurite for private blob delivery and a synthetic Azure Read HTTP response for OCR.
+- **Infrastructure.** Added `dev/local/{stack.ps1,run.py,supabase.json,compose.yaml,legacy-ledger.sql,browser-smoke.cjs,README.md}`. The launcher creates the local migration workspace, builds Angular, and serves it with FastAPI on port 8010. Generated development configuration, credentials, and signing keys are under the ignored `.local-dev/stack`. Azure App Service uses its own environment settings and standard entry point. Neither hosted access nor a production data export was required.
+- **Application and documentation.** Added a numeric loopback-only TLS override in `config.py` and `db.py`, retaining required TLS as the default. Updated `tests/test_directories.py` to share the legacy ledger bootstrap and use the explicit local override. Updated this `context.md`, backend `README.md`, and sibling `D:/frontend/README.md` to document the local startup, database and service URLs, smoke checks, and stop procedure.
+- **Validation.** PostgreSQL 17 applied the local baseline and all 10 shared migrations. Catalog checks found 27 application tables and 63 foreign keys across the application and private schemas. A stop and restart restored the local database and found no pending migrations. All 24 backend tests passed. The Angular production build succeeded. The smoke command passed real Supabase password sign-in and FastAPI membership, synthetic OCR parsing, ledger insertion, and byte-for-byte archive retrieval from Azurite. Edge verified that the Angular guard redirected to login, that client creation reached FastAPI, and that the row reappeared after reload. Local receipt inserts also generated pending questions. Mailpit returned HTTP 200. The first browser run exposed a Starlette exception import mismatch in the local static route fallback, which was corrected and verified in the passing run.
+- **Boundaries.** This is a reproduction from the checked-in schema, not a catalog comparison or production data copy. Hosted authorization, Azure managed identity, and live OCR still need staging validation. Docker Desktop published the Supabase ports on all host interfaces despite the loopback bridge setting. The runbook records that limit. FastAPI and Azurite use explicit loopback binds.
+
+### 2026-12-13 — Handle a duplicate local server launch
+
+- **Changes.** Updated `dev/local/stack.ps1`, `dev/local/README.md`, and this `context.md`. Serve checks ports 8010 and 8011 before building Angular. It reports an existing ready instance or identifies the conflicting listener. There are no database, API contract, or deployment changes.
+- **Validation.** Confirmed the existing local process held both ports and returned HTTP 200 from readiness. Running serve again reported the existing URL and exited successfully before rebuilding. A simulated unrelated listener on port 8011 produced the expected port and PID diagnostic.
+
+### 2026-12-13 — Connect the established Angular workspace to live data
+
+- **Decision.** Live sign-in opens the Home Dashboard in the Angular checkout at `D:/frontend`. Use the established Stitch navigation and design tokens in live routes. Replace illustrative totals with data scoped to the selected business. Contractor dues and Laya metrics still need live data sources. The dashboard uses pending reminders and agent questions where the UI has operational data.
+- **Backend.** Added `app/modules/dashboard/router.py` and registered `GET /api/v1/businesses/{business_id}/dashboard` in `main.py`. The endpoint uses active business membership and returns 30-day financial totals, six chart buckets, open review counts, active project summaries and events for the current India business day. The shared data model and migrations did not need changes.
+- **Angular.** Updated `D:/frontend/src/app/routes.ts` and `core/backend.ts`. Replaced `shared/live-operations.ts` with `features/home/live.{ts,html}` and the shared `workspace-frame.{ts,html}`. Updated `features/clients/live.{ts,html}`, `features/projects/live.{ts,html}`, and `shared/{operation-forms.ts,operations-screen.ts,operations-screen.html}` for navigation, business selection, project cards, the events timeline, and transaction review and manual entry. Updated `D:/frontend/tests/screens.spec.ts` for project cards. Tailwind generated the stylesheet during build.
+- **Validation and documentation.** Updated `tests/test_directories.py` for cross-business dashboard isolation and aggregate results, and `dev/local/browser-smoke.cjs` to check the live dashboard and active client count after creating a client. All 25 backend tests and all 22 Angular browser tests passed. The production build succeeded. The local smoke run passed against actual Supabase Auth and PostgreSQL with receipt archiving in Azurite. Desktop and mobile checks verified the rendered dashboard, navigation and Quick add drawer. Restarted the local app on port 8010. Updated this `context.md`, `dev/local/README.md`, and `D:/frontend/README.md`.
+
+### 2026-12-15 — Assess Sellbird for trade-partner outreach
+
+- **Recommendation.** Evaluate a reviewed list of 20 local firms before connecting a mailbox or considering integration. Evaluate opportunities by quotation requests and site visits. The owner has not approved a trial.
+- **Evidence.** Inspected the [upstream repository](https://github.com/ethanplusai/sellbird/tree/b9787e43dd06f75fb000b42aab8cd611fd93abb4), its AGPL-3.0-only license notice, settings and CSV export. The default export includes risky addresses. The local client schema and directory tests support active/inactive client records and a source field.
+- **Changes and validation.** Updated only `context.md` (date, Section 16 and this log). This was a source review. No installation, campaign, tests, database or API changes, or deployment. Local lead quality, mailbox suitability and applicable outreach requirements remain open before live sending.
+
+### 2026-12-15 — Review Sellbird mailbox setup
+
+- **Investigation.** Checked upstream mailbox configuration, Gmail OAuth, Microsoft 365 setup and mailbox tests to identify provider prerequisites and the dashboard connection check.
+- **Files and validation.** Updated Section 16 and this log in `context.md`. Documentation review only. The provider and local Sellbird installation are unconfirmed. No account connection, credential access, test execution, database/API changes or deployment.
+
+### 2026-12-15 — Publish the backend and Angular source to GitHub
+
+- **Publication.** Publish the pending Mahendra OS backend development work on `AshruthKadira/MG_API-FAST_API-:codex/mahendra-os-backend`. Azure production deploys from `main`, so this branch is the delivery target for source review. Created the private `AshruthKadira/MG-OS-FRONTEND` repository and verified the initial Angular commit `c763f4a` on its `main` branch.
+- **Files and impact.** The backend commit contains the implementation described above across `app/`, configuration and receipt services, the SQL migrations, local stack scripts, tests, backend checks, and architecture documentation. Updated the backend `README.md` and this `context.md` with the repository link and environment guidance. The frontend commit contains Angular source, Stitch design notes, tests and package configuration. Updated its `README.md` and `.gitignore`, and removed blank-line whitespace in the cash flow, client, Home, login, and Needs Context preview scripts. Environment files and generated build artifacts were excluded. Publication itself makes no database or production runtime changes.
+- **Validation.** All 25 backend tests and 22 Angular browser tests passed locally. The PostgreSQL membership policy SQL and Angular production build passed. Both staged diffs passed Git whitespace checks. Production migrations and rollout remain subject to staging verification and release approval.
+
+### 2026-12-15 — Diagnose the Azure frontend outage
+
+- **Evidence.** GitHub run `49603372591` built the frontend and deployed it to `mahendra-os`. The public Azure endpoint returned HTTP 403 Site Disabled on the root, login and config routes. Rechecks after the owner reported starting the app still returned HTTP 403. Azure's quota, subscription and site status details were outside the available access.
+- **Hosted integration.** The backend's deployed OpenAPI document lists only the receipt routes. The existing frontend workflow builds the Angular browser artifact, and the deployed GitHub revision points to preview configuration with empty backend and Supabase fields.
+- **Changes and validation.** Updated only this `context.md`, including Section 12. Investigation used GitHub deployment records and public HTTP probes. No source, cloud configuration, database, deployment or production receipt changes were made. Enabling the frontend and verifying its startup are pending. Live operations still require a staged backend release and environment configuration.
+
+### 2026-12-15 — Confirm hosted environment setting locations
+
+- **Validation.** The public frontend still returned HTTP 403. Reviewed Angular's runtime config loader and the backend settings and auth code. The frontend reads its public endpoint and Auth values from the deployed `config.json`. The backend reads its database, Supabase issuer, CORS, and OCR configuration from server environment variables. Azure provides the Node runtime port.
+- **Impact.** Updated this log only. No application, Azure, database or deployment changes.
+
+### 2026-12-16 — Preserve the deployed receipt endpoint contract
+
+- **Decision.** `POST /extract-receipt` must accept the deployed Shortcut request formats and return exactly the legacy success payload. Blob delivery state and transaction IDs stay behind the operations API and the private archive queue.
+- **Changes.** Updated `routes.py` and `services/receipt_images.py` to keep archiving internal. A duplicate image still acknowledges the previous ingest without returning or transferring the original business's data. Updated `dev/local/run.py` to find the archived receipt by image digest through the authorized attachment list. Updated `tests/test_receipt_images.py`, `tests/test_directories.py`, `README.md` and this `context.md`. No database migration is required for this compatibility change.
+- **Validation.** The revised OpenAPI operation matches Azure's public `/extract-receipt` operation exactly. All 37 local backend tests passed, including the raw and multipart upload formats, exact JSON with archiving on and off, legacy request errors, rollback, upload retry, and cross-business replay. The 413 case exposed an existing FastAPI status-code constant deprecation. The local Docker smoke was not run in this check because the Docker engine was stopped. No production receipt was submitted during verification.

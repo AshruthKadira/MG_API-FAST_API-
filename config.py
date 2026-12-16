@@ -15,10 +15,21 @@ class Settings:
     azure_endpoint: str | None = os.getenv("azure_endpoint")
     azure_key: str | None = os.getenv("azure_key")
     database_url: str | None = os.getenv("DATABASE_URL")
+    database_sslmode: str = os.getenv("DATABASE_SSLMODE", "require")
     transactions_table: str = os.getenv("TRANSACTIONS_TABLE", "transactions_live")
+    receipt_blob_account: str | None = os.getenv("RECEIPT_BLOB_ACCOUNT")
+    receipt_blob_container: str = os.getenv("RECEIPT_BLOB_CONTAINER", "transactions")
+    supabase_url: str | None = os.getenv("SUPABASE_URL")
+    receipt_business_id: str | None = os.getenv("RECEIPT_BUSINESS_ID")
+    ledger_questions_enabled: bool = os.getenv("LEDGER_QUESTIONS_ENABLED", "").lower() == "true"
+    business_files_enabled: bool = os.getenv("BUSINESS_FILES_ENABLED", "").lower() == "true"
     ocr_poll_timeout_seconds: int = int(os.getenv("OCR_POLL_TIMEOUT_SECONDS", "30"))
     ocr_request_timeout_seconds: int = int(os.getenv("OCR_REQUEST_TIMEOUT_SECONDS", "10"))
     max_upload_bytes: int = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
+    cors_allowed_origins: tuple[str, ...] = tuple(
+        origin.strip() for origin in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",")
+        if origin.strip()
+    )
 
     def require_api_key(self) -> str:
         if not self.api_key:
