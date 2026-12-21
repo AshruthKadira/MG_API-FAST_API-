@@ -2,6 +2,9 @@ import logging
 from contextlib import asynccontextmanager
 
 from .app.modules.clarifications.worker import question_lifespan
+from .app.modules.voice.worker import voice_lifespan
+from .app.modules.voice.router import router as voice_router
+from .app.modules.voice.project_lookup import router as voice_project_lookup_router
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,7 +31,7 @@ logging.basicConfig(
 
 @asynccontextmanager
 async def lifespan(application):
-    async with receipt_image_lifespan(application), question_lifespan(application):
+    async with receipt_image_lifespan(application), question_lifespan(application), voice_lifespan(application):
         yield
 
 
@@ -57,5 +60,7 @@ app.include_router(audit_router)
 app.include_router(dashboard_router)
 app.include_router(ledger_router)
 app.include_router(clarifications_router)
+app.include_router(voice_router)
+app.include_router(voice_project_lookup_router)
 app.include_router(files_router)
 app.include_router(router)
