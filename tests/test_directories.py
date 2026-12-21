@@ -371,7 +371,10 @@ def test_receipt_ownership_archive_and_business_read_boundary(directories,monkey
         monkeypatch.setattr(module,"settings",settings)
     monkeypatch.setattr(routes,"call_azure_ocr",lambda image:{"analyzeResult":{}})
     monkeypatch.setattr(routes,"receipt_classifier",lambda data:"synthetic")
-    monkeypatch.setattr(routes,"redirect_receipt",lambda *args:SimpleNamespace(parse=lambda:{"amount":20}))
+    local_time = datetime.now(timezone(timedelta(minutes=330))).replace(tzinfo=None)
+    monkeypatch.setattr(routes,"redirect_receipt",lambda *args:SimpleNamespace(parse=lambda:{
+        "amount":20, "date_of_transaction":local_time.isoformat(sep=" ", timespec="seconds")
+    }))
     upload=Mock()
     monkeypatch.setattr(receipt_images,"upload_image",upload)
     headers={"x-api-key":"synthetic"}
@@ -383,7 +386,12 @@ def test_receipt_ownership_archive_and_business_read_boundary(directories,monkey
     base=f"/api/v1/businesses/{business}"
     row,=api.get(base+"/transactions").json()
     rid = row["id"]
-    assert row["source"]=="apple_shortcuts" and row["context_status"]=="pending"
+    assert row["source"]=="apple_shortcuts" and row["context_status"]=="partial"
+    assert row["transaction_type"] == "money_out"
+    assert "transaction_type" not in receipt.json()["data"]
+    dashboard = api.get(base+"/dashboard").json()
+    assert dashboard["metrics"]["received"] == 0
+    assert dashboard["metrics"]["spent"] == 20
     assert receipt_images.deliver_next_image()
     upload.assert_called_once()
     item,=api.get(base+"/files/transaction_attachments").json()
@@ -403,3 +411,325 @@ def test_receipt_ownership_archive_and_business_read_boundary(directories,monkey
         assert cur.fetchone()[0]==0
         cur.execute("SELECT has_table_privilege('authenticated','public.transactions_live','SELECT')")
         assert cur.fetchone()[0] is False
+
+
+def test_voice_standups_use_one_call_per_slot_and_keep_answers_for_review(directories, monkeypatch):
+    import json
+    from decimal import Decimal
+    from unittest.mock import Mock
+    from mg_receipt_api.app.integrations import sarvam_voice
+    from mg_receipt_api.app.modules.voice import worker
+    from mg_receipt_api.app.modules.voice.settings import VoiceSettings
+
+    api, business, other, owner, admin, outsider = directories
+    base = f"/api/v1/businesses/{business}"
+    app.dependency_overrides[current_user] = lambda: owner
+    client = api.post(base + "/clients", json={"name": "Test client"}).json()["id"]
+    project = api.post(base + "/projects", json={
+        "client_id": client, "project_name": "Test site", "project_code": "V01"
+    }).json()["id"]
+    with db.get_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("""
+            INSERT INTO public.workforce (business_id,full_name,workforce_type)
+            SELECT %s, 'Worker ' || n, 'employee' FROM generate_series(1,7) n
+            RETURNING id
+        """, (business,))
+        workers = [row[0] for row in cursor.fetchall()]
+        cursor.execute("""
+            INSERT INTO public.workforce(business_id,full_name,workforce_type,status)
+            VALUES (%s,'Inactive worker','employee','inactive'),(%s,'Other business worker','employee','active')
+        """, (business, other))
+        cursor.execute("""
+            INSERT INTO public.projects(business_id,client_id,project_name,project_code)
+            SELECT %s,%s,'Extra project ' || n,'EX' || n FROM generate_series(1,6) n
+        """, (business, client))
+        cursor.execute("""
+            INSERT INTO public.project_assignments
+                (business_id,project_id,workforce_id,role,assigned_date,status)
+            VALUES (%s,%s,%s,'installer','2026-12-17','active')
+        """, (business, project, workers[0]))
+    expense = api.post(base + "/transactions", json={
+        "amount": 125, "transaction_type": "money_out", "date_of_transaction": "2026-12-17T12:00:00",
+    }).json()["id"]
+    assert api.post(base + "/transactions", json={
+        "amount": 300, "transaction_type": "money_in", "date_of_transaction": "2026-12-17T13:00:00",
+        "client_id": client,
+    }).status_code == 201
+    question = api.post(base + "/clarifications", json={
+        "entity_type": "transactions_live", "entity_id": str(expense), "field_name": "description",
+        "question": "What was this expense for?", "agent_name": "ledger_review"
+    }).json()
+    callback_secret = "a" * 48
+    monkeypatch.setenv("VOICE_CALLBACK_SECRET", callback_secret)
+    config = VoiceSettings(
+        business_id=business, owner_phone="+919999999999", agent_phone="+918888888888",
+        org_id="test-org", workspace_id="test-workspace", app_id="test-agent",
+        app_version=1, connection_id="test-connection", api_key="synthetic",
+        callback_url="https://api.example.test/api/v1/voice/sarvam/callback",
+        callback_secret=callback_secret,
+    )
+    response = Mock(ok=True, status_code=200)
+    response.json.return_value = {"attempt_id": "morning-attempt"}
+    dial = Mock(return_value=response)
+    monkeypatch.setattr(sarvam_voice.requests, "post", dial)
+    morning = datetime(2026, 12, 17, 3, 30, tzinfo=timezone.utc)
+    assert not worker.run_due_call(config, morning - timedelta(minutes=1))
+    assert worker.run_due_call(config, morning)
+    assert not worker.run_due_call(config, morning + timedelta(minutes=5))
+    assert dial.call_count == 1
+    body = dial.call_args.kwargs["json"]
+    assert body["app_config"]["agent_variables"]["standup_slot"] == "morning"
+    briefing = json.loads(body["app_config"]["agent_variables"]["briefing"])
+    assert len(briefing["workforce"]) == 7 and len(briefing["active_projects"]) == 7
+    assert briefing["workforce"][0]["assigned_sites"] == ["Test site (V01)"]
+    assert set(briefing["agenda"]) == {"worker_site_plans", "owner_day_plan"}
+    assert not briefing["new_clients_due"] and "questions" not in briefing
+    assert "today_transactions" not in briefing
+    callback = {
+        "attempt_id": "morning-attempt", "status": "connected", "app_id": "test-agent",
+        "app_version": 1, "duration": 45, "interaction_id": "test-interaction",
+        "webhook_config": body["webhook_config"],
+        "final_agent_variables": {
+            "owner_confirmed": "yes", "owner_day_plan": "Visit the test site",
+            "worker_site_plans": "Worker 1: Test site",
+            "question_1_answer": "Unexpected morning answer"
+        },
+    }
+    bad_callback = dict(callback, attempt_id="unexpected")
+    path = "/api/v1/voice/sarvam/callback"
+    assert api.post(path, json=bad_callback).status_code == 409
+    bad_metadata = dict(body["webhook_config"]["metadata"], callback_token="0" * 64)
+    assert api.post(path, json=dict(callback, webhook_config={"metadata": bad_metadata})).status_code == 401
+    assert api.post(path, json=callback).status_code == 200
+    assert api.post(path, json=callback).status_code == 200
+    pending, = api.get(base + "/clarifications").json()
+    assert pending["voice_response"] is None
+    assert pending["status"] == "pending"
+    assert api.get(base + "/projects").json()[0]["area"] is None
+    history, = api.get(base + "/voice-calls").json()
+    assert "Worker 1: Test site" in history["summary"]
+    assert "Visit the test site" in history["summary"]
+    assert history["answered_count"] == 0 and history["status"] == "connected"
+    assert "questions" not in history and "attempt_id" not in history
+
+    evening = morning + timedelta(hours=12)
+    response.json.return_value = {"attempt_id": "evening-attempt"}
+    assert worker.run_due_call(config, evening)
+    assert not worker.run_due_call(config, evening)
+    assert dial.call_count == 2
+    body = dial.call_args.kwargs["json"]
+    assert body["app_config"]["agent_variables"]["standup_slot"] == "evening"
+    briefing = json.loads(body["app_config"]["agent_variables"]["briefing"])
+    assert "project_progress" in briefing["agenda"] and "completed_work" in briefing["agenda"]
+    assert briefing["new_clients_due"]
+    assert briefing["questions"][0]["question"] == "What was this expense for?"
+    assert briefing["questions"][0]["transaction_position"] == 1
+    assert [Decimal(row["amount"]) for row in briefing["today_transactions"]] == [125, 300]
+    assert question["id"] not in json.dumps(briefing)
+    assert Decimal(briefing["cash"]["recorded_spent"]) == 125
+    assert Decimal(briefing["cash"]["recorded_received"]) == 300
+    assert briefing["cash"]["receipts_by_client"][0]["client_name"] == "Test client"
+    assert Decimal(briefing["cash"]["receipts_by_client"][0]["amount"]) == 300
+    missed = dict(callback, attempt_id="evening-attempt", status="no_answer",
+                  webhook_config=body["webhook_config"])
+    assert api.post(path, json=missed).status_code == 200
+    latest = api.get(base + "/voice-calls").json()
+    assert any(row["status"] == "no_answer" and row["summary"] is None for row in latest)
+
+    next_evening = evening + timedelta(days=1)
+    response.json.return_value = {"attempt_id": "next-evening"}
+    assert worker.run_due_call(config, next_evening)
+    body = dial.call_args.kwargs["json"]
+    briefing = json.loads(body["app_config"]["agent_variables"]["briefing"])
+    assert briefing["new_clients_due"]
+    answered = dict(callback, attempt_id="next-evening", webhook_config=body["webhook_config"],
+                    final_agent_variables={"owner_confirmed": "yes",
+                                           "project_progress": "Test site: work remains",
+                                           "completed_work": "Worker 1 finished fitting",
+                                           "question_1_answer": "Site supplies",
+                                           "new_clients_answer": "None"})
+    assert api.post(path, json=answered).status_code == 200
+    assert api.post(path, json=answered).status_code == 200
+    pending, = api.get(base + "/clarifications").json()
+    assert pending["voice_response"] == "Site supplies" and pending["status"] == "pending"
+    assert api.post(base + "/clarifications/" + question["id"] + "/resolve",
+                    json={"answer": "Site supplies", "resolved_value": "Site supplies"}).status_code == 200
+    history = api.get(base + "/voice-calls").json()
+    assert any("Worker 1 finished fitting" in (row["summary"] or "") and row["answered_count"] == 1
+               for row in history)
+    for days, expected in ((1, False), (2, False), (3, True)):
+        response.json.return_value = {"attempt_id": f"evening-after-{days}"}
+        assert worker.run_due_call(config, next_evening + timedelta(days=days))
+        body = dial.call_args.kwargs["json"]
+        briefing = json.loads(body["app_config"]["agent_variables"]["briefing"])
+        assert briefing["new_clients_due"] is expected
+        assert ("new_clients_answer" in briefing["agenda"]) is expected
+    assert api.get(f"/api/v1/businesses/{other}/voice-calls").status_code == 403
+    app.dependency_overrides[current_user] = lambda: outsider
+    assert api.get(base + "/voice-calls").status_code == 403
+    assert api.get(f"/api/v1/businesses/{other}/voice-calls").json() == []
+
+
+def test_evening_briefing_includes_daily_transactions_and_only_missing_context(directories):
+    from datetime import date
+    from psycopg2.extras import RealDictCursor
+    from mg_receipt_api.app.modules.voice.agenda import build_briefing
+
+    api, business, other, owner, _, _ = directories
+    base = f"/api/v1/businesses/{business}"
+    app.dependency_overrides[current_user] = lambda: owner
+    client = api.post(base + "/clients", json={"name": "Client Alpha"}).json()["id"]
+    project = api.post(base + "/projects", json={
+        "client_id": client, "project_name": "Project Alpha", "project_code": "A01", "area": "Test area",
+    }).json()["id"]
+    category = api.post(base + "/categories", json={
+        "name": "Materials", "transaction_type": "money_out", "requires_project": True,
+        "requires_client": True,
+    }).json()["id"]
+    with db.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("""
+            INSERT INTO public.transactions_live
+                (business_id, date_of_transaction, amount, transaction_type, category_id, project_id,
+                 receiver_name, message, description, utr, sent_from)
+            VALUES (%s,'2026-12-17 00:00:00',1250.75,'money_out',%s,%s,
+                    'Supplier','Glass fitting','Glass panels','private-utr','private-account')
+            RETURNING id
+        """, (business, category, project))
+        complete = cursor.fetchone()["id"]
+        cursor.execute("""
+            INSERT INTO public.transactions_live
+                (business_id, date_of_transaction, amount, transaction_type, category_id, receiver_name)
+            VALUES (%s,'2026-12-17 20:58:00',383.21,'money_out',%s,'Supplier') RETURNING id
+        """, (business, category))
+        incomplete = cursor.fetchone()["id"]
+        cursor.execute("""
+            INSERT INTO public.transactions_live (business_id,date_of_transaction,amount,transaction_type,message)
+            VALUES (%s,'2026-12-16 23:59:59',999,'money_out','Previous day'),
+                   (%s,'2026-12-18 00:00:00',999,'money_out','Next day'),
+                   (%s,'2026-12-17 12:00:00',999,'money_out','Other business'),
+                   (%s,'2026-12-17 20:59:00',NULL,NULL,NULL)
+        """, (business, business, other, business))
+    for target, field in ((complete, "project_id"), (incomplete, "project_id"), (incomplete, "description")):
+        response = api.post(base + "/clarifications", json={
+            "entity_type": "transactions_live", "entity_id": str(target), "field_name": field,
+            "question": f"Missing {field}?", "agent_name": "ledger_review",
+        })
+        assert response.status_code == 201, response.text
+    with db.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        briefing, questions = build_briefing(cursor, business, date(2026, 12, 17), "evening")
+    full, partial, unknown = briefing["today_transactions"]
+    assert full["amount"] == "1250.75" and partial["amount"] == "383.21"
+    assert full["project_name"] == "Project Alpha" and full["client_name"] == "Client Alpha"
+    assert full["category_name"] == "Materials" and full["message"] == "Glass fitting"
+    assert full["missing_fields"] == []
+    assert partial["missing_fields"] == ["project_id", "description"]
+    assert unknown["amount"] is None and unknown["transaction_type"] is None
+    assert set(unknown["missing_fields"]) == {"amount", "transaction_type", "category_id", "description"}
+    assert str(briefing["cash"]["recorded_spent"]) == "1633.96"
+    assert briefing["cash"]["unknown_amount_count"] == 1
+    assert len(questions) == 2
+    assert {question["field_name"] for question in questions} == {"project_id", "description"}
+    assert all(question["transaction_position"] == partial["position"] for question in questions)
+    assert all("transaction_id" not in row and "client_id" not in row for row in briefing["today_transactions"])
+    assert "private-utr" not in str(briefing) and "private-account" not in str(briefing)
+    assert "Other business" not in str(briefing)
+    with db.get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        cursor.execute("""
+            UPDATE public.ai_clarifications SET context=jsonb_build_object('voice_response','Project Alpha')
+            WHERE business_id=%s AND entity_id=%s AND field_name='project_id'
+        """, (business, str(incomplete)))
+        briefing, questions = build_briefing(cursor, business, date(2026, 12, 17), "evening")
+        assert briefing["today_transactions"][1]["answered_fields"] == ["project_id"]
+        assert [question["field_name"] for question in questions] == ["description"]
+        empty, _ = build_briefing(cursor, business, date(2026, 12, 19), "evening")
+        assert empty["today_transactions"] == [] and empty["cash"]["recorded_spent"] == 0
+
+
+def test_voice_unknown_submission_is_not_redialed(directories, monkeypatch):
+    from unittest.mock import Mock
+    from requests import Timeout
+    from mg_receipt_api.app.modules.voice import worker
+    from mg_receipt_api.app.modules.voice.settings import VoiceSettings
+
+    api, business, _, owner, _, _ = directories
+    app.dependency_overrides[current_user] = lambda: owner
+    config = VoiceSettings(
+        business_id=business, owner_phone="+919999999999", agent_phone="+918888888888",
+        org_id="test", workspace_id="test", app_id="test", app_version=1,
+        connection_id="test", api_key="synthetic", callback_secret="a" * 48,
+        callback_url="https://api.example.test/api/v1/voice/sarvam/callback"
+    )
+    dial = Mock(side_effect=Timeout)
+    monkeypatch.setattr(worker, "place_call", dial)
+    morning = datetime(2026, 12, 17, 3, 30, tzinfo=timezone.utc)
+    assert worker.run_due_call(config, morning)
+    assert not worker.run_due_call(config, morning + timedelta(minutes=10))
+    assert dial.call_count == 1
+    call, = api.get(f"/api/v1/businesses/{business}/voice-calls").json()
+    assert call["status"] == "unknown"
+
+
+def test_voice_project_lookup_is_business_scoped_and_disambiguates_sites(directories, monkeypatch):
+    api, business, other, owner, _, outsider = directories
+    base = f"/api/v1/businesses/{business}"
+    app.dependency_overrides[current_user] = lambda: owner
+    client = api.post(base + "/clients", json={
+        "name": "Test client Alpha", "phone": "9999999999", "city": "Test city",
+    }).json()["id"]
+    second_client = api.post(base + "/clients", json={"name": "Test client Beta"}).json()["id"]
+    project = api.post(base + "/projects", json={
+        "client_id": client, "project_name": "Apartment Alpha", "project_code": "ALPHA-01",
+        "area": "North Park", "project_type": "Glass fitting", "project_stage": "in_progress",
+        "description": "Install glass at the site",
+    }).json()["id"]
+    second = api.post(base + "/projects", json={
+        "client_id": second_client, "project_name": "Apartment Beta", "project_code": "BETA-01",
+        "area": "North Park",
+    })
+    assert second.status_code == 201
+    assert api.post(base + "/projects", json={
+        "client_id": client, "project_name": "Archived project", "project_code": "OLD-01",
+        "area": "North Park", "status": "inactive",
+    }).status_code == 201
+    assert api.post(base + "/project-aliases", json={
+        "project_id": project, "alias": "Glass Tower", "is_verified": True,
+    }).status_code == 201
+    assert api.post(base + "/project-aliases", json={
+        "project_id": project, "alias": "Unverified Landmark",
+    }).status_code == 201
+    app.dependency_overrides[current_user] = lambda: outsider
+    foreign_base = f"/api/v1/businesses/{other}"
+    foreign_client = api.post(foreign_base + "/clients", json={"name": "Foreign client"}).json()["id"]
+    assert api.post(foreign_base + "/projects", json={
+        "client_id": foreign_client, "project_name": "Foreign project",
+        "project_code": "FOREIGN-01", "area": "North Park",
+    }).status_code == 201
+
+    monkeypatch.setenv("VOICE_BUSINESS_ID", business)
+    monkeypatch.delenv("VOICE_PROJECT_LOOKUP_KEY", raising=False)
+    path = "/api/v1/voice/tools/project-lookup"
+    assert api.post(path, json={"site": "North Park"}).status_code == 503
+    key = "synthetic-lookup-key-" + "x" * 32
+    monkeypatch.setenv("VOICE_PROJECT_LOOKUP_KEY", key)
+    headers = {"X-Voice-Lookup-Key": key}
+    assert api.post(path, json={"site": "North Park"}).status_code == 401
+    assert api.post(path, json={"site": "North Park"}, headers={"X-Voice-Lookup-Key": "wrong"}).status_code == 401
+    assert api.post(path, headers=headers, json={"site": "North Park", "business_id": other}).status_code == 422
+    response = api.post(path, headers=headers, json={"site": " north park "})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "ambiguous"
+    assert {row["client_name"] for row in result["matches"]} == {"Test client Alpha", "Test client Beta"}
+    assert not result["more_matches"]
+    for site in ("glass tower", "ALPHA-01", "Test client Alpha"):
+        found = api.post(path, headers=headers, json={"site": site}).json()
+        assert found["status"] == "matched"
+        match, = found["matches"]
+        assert match["client_name"] == "Test client Alpha"
+        assert match["project_type"] == "Glass fitting"
+        assert match["project_stage"] == "in_progress"
+        assert match["client_city"] == "Test city"
+        assert "phone" not in match and "client_id" not in match
+    for site in ("Unverified Landmark", "FOREIGN-01", "%%", "Unknown locality"):
+        missing = api.post(path, headers=headers, json={"site": site}).json()
+        assert missing["status"] == "not_found" and missing["matches"] == []

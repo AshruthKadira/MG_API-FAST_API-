@@ -77,7 +77,7 @@ def target_fields(business_id: UUID, user_id: User):
 def questions(business_id: UUID, user_id: User, status: Literal["pending","resolved"] = "pending",
               limit: Annotated[int, Query(ge=1, le=100)] = 25, offset: Annotated[int, Query(ge=0)] = 0):
     with business_cursor(business_id, user_id) as cursor:
-        cursor.execute("""SELECT * FROM public.ai_clarifications WHERE business_id=%s AND status=%s
+        cursor.execute("""SELECT *, context->>'voice_response' AS voice_response FROM public.ai_clarifications WHERE business_id=%s AND status=%s
             ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,created_at,id
             LIMIT %s OFFSET %s""", (str(business_id), status, limit, offset))
         return cursor.fetchall()

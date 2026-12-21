@@ -37,8 +37,10 @@ def save_receipt(data, image, content_type) -> None:
         ownership_columns = sql.SQL("")
         ownership_values = sql.SQL("")
         if settings.receipt_business_id:
-            ownership_columns = sql.SQL("business_id, source,")
-            ownership_values = sql.SQL("{}, 'apple_shortcuts',").format(sql.Literal(settings.receipt_business_id))
+            ownership_columns = sql.SQL("business_id, source, transaction_type,")
+            ownership_values = sql.SQL("{}, 'apple_shortcuts', 'money_out',").format(
+                sql.Literal(settings.receipt_business_id)
+            )
         insert = sql.SQL("""
             INSERT INTO {} (
                 {} date_of_transaction, receiver_name, receiver_bank, message,
