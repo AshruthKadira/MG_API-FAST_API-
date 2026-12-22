@@ -40,14 +40,15 @@ def prepare_call(config, call_date, slot):
         if not call:
             return None
 
-        briefing, questions = build_briefing(cursor, business, call_date, slot)
+        transaction_refs = {}
+        briefing, questions = build_briefing(cursor, business, call_date, slot, transaction_refs)
         cursor.execute("""
             UPDATE mg_private.voice_standup_calls
-            SET questions=%s, new_clients_due=%s WHERE id=%s
+            SET questions=%s, new_clients_due=%s, transaction_refs=%s WHERE id=%s
         """, (Json([
-            {key: question[key] for key in ("id", "position", "updated_at")}
+            {key: question[key] for key in ("id", "position", "updated_at", "transaction_id", "transaction_updated_at", "payment_reference", "field_name")}
             for question in questions
-        ]), briefing["new_clients_due"], call["id"]))
+        ]), briefing["new_clients_due"], Json(transaction_refs), call["id"]))
         return call, briefing
 
 

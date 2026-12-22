@@ -8,7 +8,18 @@ class DirectoryRepository:
     def __init__(self, table: str, columns: tuple[str, ...], search_column: str):
         self.table = sql.Identifier("public", table)
         self.table_name = table
+        if table == "events":
+            columns = tuple(column for column in columns if column != "participants")
         self.columns = sql.SQL(", ").join(map(sql.Identifier, columns))
+        self.select_columns = self.columns
+        if table == "events":
+            self.select_columns += sql.SQL(""", COALESCE((
+                SELECT jsonb_agg(jsonb_build_object('workforce_id', w.id, 'full_name', w.full_name,
+                    'participation_role', ep.participation_role) ORDER BY w.full_name,w.id)
+                FROM public.event_participants ep JOIN public.workforce w
+                    ON w.id=ep.workforce_id AND w.business_id=ep.business_id
+                WHERE ep.business_id=t.business_id AND ep.event_id=t.id
+            ), '[]'::jsonb) AS participants""")
         self.search_column = sql.Identifier(search_column)
         self.filterable = frozenset(columns) & {"status", "client_id", "vendor_id", "project_id", "workforce_id", "event_id"}
 
@@ -42,13 +53,13 @@ class DirectoryRepository:
             WHERE {filters}
             ORDER BY lower({search_column}), id
             LIMIT %s OFFSET %s
-        """).format(columns=self.columns, table=self.table, search_column=self.search_column,
+        """).format(columns=self.select_columns, table=self.table, search_column=self.search_column,
                    filters=sql.SQL(" AND ").join(filters)), (*parameters, limit, offset))
         return cursor.fetchall()
 
     def get(self, cursor, business_id: UUID, record_id: UUID):
-        cursor.execute(sql.SQL("SELECT {} FROM {} WHERE business_id = %s AND id = %s")
-                       .format(self.columns, self.table), (str(business_id), str(record_id)))
+        cursor.execute(sql.SQL("SELECT {} FROM {} t WHERE business_id = %s AND id = %s")
+                       .format(self.select_columns, self.table), (str(business_id), str(record_id)))
         return self.require_row(cursor)
 
     def create(self, cursor, business_id: UUID, data: dict):
@@ -57,7 +68,8 @@ class DirectoryRepository:
             self.table, sql.SQL(", ").join(map(sql.Identifier, values)),
             sql.SQL(", ").join(sql.Placeholder() for _ in values), self.columns,
         ), tuple(values.values()))
-        return self.require_row(cursor)
+        row = self.require_row(cursor)
+        return self.get(cursor, business_id, row["id"]) if self.table_name == "events" else row
 
     def replace(self, cursor, business_id: UUID, record_id: UUID, data: dict):
         fields = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(key)) for key in data)
@@ -65,7 +77,8 @@ class DirectoryRepository:
             UPDATE {} SET {}, updated_at = now()
             WHERE business_id = %s AND id = %s RETURNING {}
         """).format(self.table, fields, self.columns), (*data.values(), str(business_id), str(record_id)))
-        return self.require_row(cursor)
+        row = self.require_row(cursor)
+        return self.get(cursor, business_id, row["id"]) if self.table_name == "events" else row
 
     def delete(self, cursor, business_id: UUID, record_id: UUID):
         cursor.execute(sql.SQL("DELETE FROM {} WHERE business_id = %s AND id = %s RETURNING id")

@@ -4,20 +4,42 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException
-from psycopg2 import Error
+from psycopg2 import Error, sql
 from psycopg2.extras import RealDictCursor
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from ....db import get_connection
+from .structured_records import DIRECTORY_QUALIFIERS, ENTITY_MATCHES, directory_reference
 
 
 router = APIRouter(tags=["voice tools"])
 MAX_PROJECT_MATCHES = 5
+DIRECTORY_PREFIXES = {"workforce": "workforce", "client": "clients", "vendor": "vendors"}
 
 
 class ProjectLookup(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    site: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+    site: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=240)]
+
+
+def directory_matches(cursor, business, table, term):
+    name, aliases, parent_field = ENTITY_MATCHES[table]
+    fields = (name, *DIRECTORY_QUALIFIERS[table])
+    cursor.execute(sql.SQL("""
+        SELECT {}, {} AS reference,
+            ARRAY(SELECT a.alias FROM public.{} a WHERE a.business_id=t.business_id
+                AND a.{}=t.id AND a.is_verified ORDER BY a.alias) AS verified_aliases
+        FROM public.{} t WHERE t.business_id=%s AND t.status='active' AND (
+            strpos(lower(btrim(t.{})), %s)>0 OR lower({})=%s OR EXISTS (
+                SELECT 1 FROM public.{} a WHERE a.business_id=t.business_id AND a.{}=t.id
+                    AND a.is_verified AND strpos(lower(btrim(a.alias)), %s)>0))
+        ORDER BY t.{}, t.id LIMIT %s
+    """).format(sql.SQL(", ").join(sql.SQL("t.{}").format(sql.Identifier(field)) for field in fields),
+                directory_reference(table), sql.Identifier(aliases), sql.Identifier(parent_field),
+                sql.Identifier(table), sql.Identifier(name), directory_reference(table),
+                sql.Identifier(aliases), sql.Identifier(parent_field), sql.Identifier(name)),
+        (business, term, term, term, MAX_PROJECT_MATCHES + 1))
+    return [dict(row) for row in cursor.fetchall()]
 
 
 @router.post("/api/v1/voice/tools/project-lookup")
@@ -37,12 +59,21 @@ def project_lookup(body: ProjectLookup, x_voice_lookup_key: str | None = Header(
     # Use literal substring matching, including verified aliases, scoped to the
     # configured business. A locality can identify several projects.
     site = " ".join(body.site.lower().split())
+    prefix, separator, term = site.partition(":")
+    table = DIRECTORY_PREFIXES.get(prefix) if separator else None
+    if table:
+        site = term.strip()
     if len(site) < 2:
         raise HTTPException(422, "Provide a site, project code or client name")
     try:
         with get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             cursor.execute("SET LOCAL statement_timeout = '5s'")
+            if table:
+                rows = directory_matches(cursor, business_id, table, site)
+                return {"status": "not_found" if not rows else "matched" if len(rows) == 1 else "ambiguous",
+                        "site": body.site, "entity_type": prefix, "matches": rows[:MAX_PROJECT_MATCHES],
+                        "more_matches": len(rows) > MAX_PROJECT_MATCHES}
             cursor.execute("""
                 WITH search AS (SELECT %s::text AS term)
                 SELECT p.project_name, p.project_code, p.area, p.city, p.site_address,
