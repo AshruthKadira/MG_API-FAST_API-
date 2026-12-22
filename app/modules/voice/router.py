@@ -12,6 +12,7 @@ from ...core.business_access import business_cursor
 from ...integrations.sarvam_voice import callback_token
 from ..directories.router import User
 from .agenda import EVENING_TOPICS, MORNING_TOPICS, NEW_CLIENT_TOPIC
+from .structured_updates import apply_updates, results_summary
 
 
 router = APIRouter(tags=["voice standups"])
@@ -70,8 +71,10 @@ def sarvam_result(result: CallResult):
         questions_answered = 0
         summary = None
         new_clients_answer = None
+        structured_results = []
         variables = result.final_agent_variables or {}
         if result.status == "connected" and text_value(variables, "owner_confirmed", 10).lower() == "yes":
+            cursor.execute("SELECT set_config('mg.voice_call_id', %s, true)", (str(call["id"]),))
             topics = MORNING_TOPICS if call["slot"] == "morning" else EVENING_TOPICS
             sections = []
             for key, label in topics.items():
@@ -84,7 +87,17 @@ def sarvam_result(result: CallResult):
                     new_clients_answer = answer
                     sections.append(f"{NEW_CLIENT_TOPIC}\n{answer}")
             summary = "\n\n".join(sections) or text_value(variables, "standup_summary", 4000) or None
+            unresolved = text_value(variables, "unresolved_details", 4000)
+            if unresolved and unresolved.lower() not in {"none", "unknown", "skipped"}:
+                summary = "\n\n".join(part for part in (summary, f"Unresolved details for review\n{unresolved}") if part)
+            structured_results, resolved_questions = apply_updates(cursor, call, variables)
+            questions_answered = len(resolved_questions)
+            report = results_summary(structured_results)
+            if report:
+                summary = "\n\n".join(part for part in (summary, report) if part)
             for question in call["questions"]:
+                if question["id"] in resolved_questions:
+                    continue
                 answer = text_value(variables, f"question_{question['position']}_answer", 200)
                 if not answer or answer.lower() in {"unknown", "skipped"}:
                     continue
@@ -99,10 +112,11 @@ def sarvam_result(result: CallResult):
         cursor.execute("""
             UPDATE mg_private.voice_standup_calls
             SET status=%s, attempt_id=%s, interaction_id=%s, duration_seconds=%s,
-                summary=%s, new_clients_answer=%s, answered_count=%s, completed_at=now(), updated_at=now()
+                summary=%s, new_clients_answer=%s, answered_count=%s, structured_results=%s,
+                completed_at=now(), updated_at=now()
             WHERE id=%s
         """, (result.status, result.attempt_id, result.interaction_id, result.duration,
-              summary, new_clients_answer, questions_answered, call["id"]))
+              summary, new_clients_answer, questions_answered, Json(structured_results), call["id"]))
     return {"accepted": True}
 
 
@@ -112,7 +126,7 @@ def voice_calls(business_id: UUID, user_id: User,
                 offset: Annotated[int, Query(ge=0)] = 0):
     with business_cursor(business_id, user_id) as cursor:
         cursor.execute("""
-            SELECT id, call_date, slot, status, duration_seconds, answered_count, summary
+            SELECT id, call_date, slot, status, duration_seconds, answered_count, summary, structured_results
             FROM mg_private.voice_standup_calls WHERE business_id=%s
             ORDER BY call_date DESC, created_at DESC, id LIMIT %s OFFSET %s
         """, (str(business_id), limit, offset))

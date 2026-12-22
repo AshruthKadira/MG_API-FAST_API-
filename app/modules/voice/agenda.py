@@ -48,7 +48,9 @@ def workforce_roster(cursor, business, call_date):
                 AND (start_date IS NULL OR start_date <= %s)
                 AND (actual_end_date IS NULL OR actual_end_date >= %s)
         )
-        SELECT w.full_name, w.workforce_type,
+        SELECT w.full_name, w.workforce_type, w.specialization,
+            ARRAY(SELECT a.alias FROM public.workforce_aliases a
+                WHERE a.business_id=w.business_id AND a.workforce_id=w.id AND a.is_verified ORDER BY a.alias) AS verified_aliases,
             COALESCE(array_agg(DISTINCT p.project_name || ' (' || p.project_code || ')')
                 FILTER (WHERE p.id IS NOT NULL), ARRAY[]::text[]) AS assigned_sites
         FROM public.workforce w
@@ -63,15 +65,19 @@ def workforce_roster(cursor, business, call_date):
 
 def active_projects(cursor, business):
     cursor.execute("""
-        SELECT p.project_name, p.project_code, p.project_stage,
+        SELECT p.project_name, p.project_code, p.project_stage, p.area, p.city, p.project_type,
+            c.name AS client_name,
+            ARRAY(SELECT a.alias FROM public.project_aliases a
+                WHERE a.business_id=p.business_id AND a.project_id=p.id AND a.is_verified ORDER BY a.alias) AS verified_aliases,
             COALESCE(jsonb_agg(jsonb_build_object('title', m.title, 'status', m.status)
                 ORDER BY m.due_date, m.id) FILTER (WHERE m.id IS NOT NULL), '[]'::jsonb)
                 AS open_milestones
         FROM public.projects p
+        JOIN public.clients c ON c.id=p.client_id AND c.business_id=p.business_id
         LEFT JOIN public.project_milestones m ON m.project_id=p.id AND m.business_id=p.business_id
             AND m.status IN ('pending','in_progress')
         WHERE p.business_id=%s AND p.status='active'
-        GROUP BY p.id, p.project_name, p.project_code, p.project_stage
+        GROUP BY p.id, c.id
         ORDER BY p.project_name, p.id
     """, (business,))
     return [dict(row) for row in cursor.fetchall()]
@@ -80,7 +86,8 @@ def active_projects(cursor, business):
 def evening_cash(cursor, business, call_date):
     cursor.execute(f"""
         WITH today AS (
-            SELECT t.id AS transaction_id, t.date_of_transaction, t.amount, t.transaction_type,
+            SELECT t.id AS transaction_id, t.updated_at AS snapshot_updated_at,
+                t.date_of_transaction, t.amount, t.transaction_type,
                 t.receiver_name AS counterparty, t.message, t.description, t.notes,
                 COALESCE(t.payment_method, t.upi_method) AS payment_method, t.context_status,
                 cl.id AS client_id, cl.name AS client_name, p.project_name, p.project_code,
@@ -117,7 +124,10 @@ def evening_cash(cursor, business, call_date):
     transactions = cash.pop("today_transactions")
     positions = {}
     for position, transaction in enumerate(transactions, start=1):
-        positions[transaction.pop("transaction_id")] = position
+        positions[transaction.pop("transaction_id")] = {
+            "position": position, "updated_at": transaction.pop("snapshot_updated_at"),
+            "payment_reference": {key: transaction[key] for key in ("amount", "counterparty", "date_of_transaction", "transaction_type")},
+        }
         transaction["position"] = position
     return cash, transactions, positions
 
@@ -140,7 +150,7 @@ def client_check(cursor, business, call_date):
     return due, clients
 
 
-def build_briefing(cursor, business, call_date, slot):
+def build_briefing(cursor, business, call_date, slot, transaction_refs=None):
     briefing = {
         "agenda": dict(MORNING_TOPICS if slot == "morning" else EVENING_AGENDA),
         "workforce": workforce_roster(cursor, business, call_date),
@@ -157,9 +167,14 @@ def build_briefing(cursor, business, call_date, slot):
         return briefing, []
 
     briefing["cash"], briefing["today_transactions"], payment_positions = evening_cash(cursor, business, call_date)
+    if transaction_refs is not None:
+        transaction_refs.update({str(value["position"]): {"id": key, "updated_at": value["updated_at"],
+                                                           "payment_reference": value["payment_reference"]}
+                                 for key, value in payment_positions.items()})
     cursor.execute(f"""
         SELECT q.id::text AS id, q.question, q.field_name, q.updated_at, t.id AS transaction_id,
-            t.date_of_transaction, t.amount, left(t.receiver_name, 120) AS counterparty,
+            t.updated_at AS transaction_updated_at,
+            t.date_of_transaction, t.amount, t.transaction_type, left(t.receiver_name, 120) AS counterparty,
             left(t.message, 240) AS message
         FROM public.ai_clarifications q
         JOIN public.transactions_live t ON t.id::text=q.entity_id AND t.business_id=q.business_id
@@ -177,20 +192,41 @@ def build_briefing(cursor, business, call_date, slot):
     questions = [dict(row) for row in cursor.fetchall()]
     for index, question in enumerate(questions, start=1):
         question["position"] = index
-        question["transaction_position"] = payment_positions.get(question.pop("transaction_id"))
+        question["transaction_position"] = payment_positions.get(question["transaction_id"], {}).get("position")
         question["updated_at"] = question["updated_at"].isoformat()
+        if question["transaction_updated_at"] is not None:
+            question["transaction_updated_at"] = question["transaction_updated_at"].isoformat()
+        question["payment_reference"] = {key: str(question[key]) if question[key] is not None else None
+                                         for key in ("amount", "counterparty", "date_of_transaction", "transaction_type")}
     briefing["questions"] = [
-        {key: value for key, value in question.items() if key not in {"id", "updated_at"}}
+        {key: value for key, value in question.items()
+         if key not in {"id", "updated_at", "transaction_id", "transaction_updated_at", "payment_reference"}}
         for question in questions
     ]
     cursor.execute("""
-        SELECT title, event_type FROM public.events
-        WHERE business_id=%s AND (event_date AT TIME ZONE 'Asia/Kolkata')::date=%s
-        ORDER BY event_date, id
+        SELECT name, transaction_type, description, requires_client, requires_project, requires_workforce, requires_vendor
+        FROM public.transaction_categories WHERE business_id=%s AND is_active ORDER BY transaction_type,name,id
+    """, (business,))
+    briefing["categories"] = [dict(row) for row in cursor.fetchall()]
+    cursor.execute("SELECT name FROM public.clients WHERE business_id=%s AND status='active' ORDER BY name,id", (business,))
+    briefing["clients"] = [row["name"] for row in cursor.fetchall()]
+    cursor.execute("SELECT name FROM public.vendors WHERE business_id=%s AND status='active' ORDER BY name,id", (business,))
+    briefing["vendors"] = [row["name"] for row in cursor.fetchall()]
+    cursor.execute("""
+        SELECT e.title, e.event_type, e.event_date, e.description, p.project_name, p.project_code,
+            c.name AS client_name,
+            ARRAY(SELECT w.full_name FROM public.event_participants ep
+                JOIN public.workforce w ON w.id=ep.workforce_id AND w.business_id=ep.business_id
+                WHERE ep.business_id=e.business_id AND ep.event_id=e.id ORDER BY w.full_name,w.id) AS workers
+        FROM public.events e
+        LEFT JOIN public.projects p ON p.id=e.project_id AND p.business_id=e.business_id
+        LEFT JOIN public.clients c ON c.id=e.client_id AND c.business_id=e.business_id
+        WHERE e.business_id=%s AND (e.event_date AT TIME ZONE 'Asia/Kolkata')::date=%s
+        ORDER BY e.event_date, e.id
     """, (business, call_date))
     briefing["today_events"] = [dict(row) for row in cursor.fetchall()]
     cursor.execute("""
-        SELECT w.full_name, p.project_name, a.status FROM public.workforce_attendance a
+        SELECT w.full_name, p.project_name, p.project_code, a.status, a.check_in, a.check_out FROM public.workforce_attendance a
         JOIN public.workforce w ON w.id=a.workforce_id AND w.business_id=a.business_id
         LEFT JOIN public.projects p ON p.id=a.project_id AND p.business_id=a.business_id
         WHERE a.business_id=%s AND a.attendance_date=%s ORDER BY w.full_name, a.id

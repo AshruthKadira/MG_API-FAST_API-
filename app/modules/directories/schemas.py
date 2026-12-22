@@ -270,8 +270,15 @@ class EventInput(Input):
     project_id: UUID | None = None
 
 
+class EventParticipantSummary(BaseModel):
+    workforce_id: UUID
+    full_name: Name
+    participation_role: Name
+
+
 class Event(EventInput, Record):
     created_by: UUID | None
+    participants: list[EventParticipantSummary] = Field(default_factory=list)
 
 
 class ParticipantInput(Input):
