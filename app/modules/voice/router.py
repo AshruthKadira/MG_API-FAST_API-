@@ -1,5 +1,6 @@
 import hmac
 import os
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -13,6 +14,8 @@ from ...integrations.sarvam_voice import callback_token
 from ..directories.router import User
 from .agenda import EVENING_TOPICS, MORNING_TOPICS, NEW_CLIENT_TOPIC
 from .structured_updates import apply_updates, results_summary
+from .settings import VoiceSettings
+from .worker import INDIA, dispatch_call, prepare_call
 
 
 router = APIRouter(tags=["voice standups"])
@@ -131,3 +134,27 @@ def voice_calls(business_id: UUID, user_id: User,
             ORDER BY call_date DESC, created_at DESC, id LIMIT %s OFFSET %s
         """, (str(business_id), limit, offset))
         return cursor.fetchall()
+
+
+class StandupTrigger(BaseModel):
+    slot: Literal["morning", "evening"]
+
+
+@router.post("/api/v1/businesses/{business_id}/voice-calls/trigger", status_code=202)
+def trigger_voice_call(business_id: UUID, user_id: User, trigger: StandupTrigger):
+    with business_cursor(business_id, user_id) as cursor:
+        if os.getenv("VOICE_STANDUP_ENABLED", "").lower() != "true":
+            raise HTTPException(503, "Voice standups are disabled")
+        try:
+            config = VoiceSettings.from_environment()
+        except ValueError:
+            raise HTTPException(503, "Voice standup configuration is incomplete") from None
+        if config.business_id != business_id:
+            raise HTTPException(403, "Voice standups are unavailable for this business")
+        call_date = datetime.now(INDIA).date()
+        prepared = prepare_call(cursor, config, call_date, trigger.slot)
+        if prepared is None:
+            raise HTTPException(409, "A standup call already exists for this slot today")
+    call, briefing = prepared
+    status = dispatch_call(config, call, briefing)
+    return {"id": call["id"], "call_date": call_date, "slot": trigger.slot, "status": status}

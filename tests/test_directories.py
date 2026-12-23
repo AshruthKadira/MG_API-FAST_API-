@@ -943,3 +943,39 @@ def test_voice_project_lookup_is_business_scoped_and_disambiguates_sites(directo
         assert result["matches"][0]["specialization"] == "Carpentry"
     assert api.post(path, headers=headers, json={"site": "client: Test client"}).json()["status"] == "ambiguous"
     assert api.post(path, headers=headers, json={"site": "vendor: Alpha"}).json()["status"] == "matched"
+
+
+
+def test_manual_standup_uses_daily_slot_and_business_membership(directories, monkeypatch):
+    from unittest.mock import Mock
+    from mg_receipt_api.app.modules.voice import worker
+    from mg_receipt_api.app.modules.voice.settings import VoiceSettings
+
+    api, business, other, owner, admin, outsider = directories
+    path = f"/api/v1/businesses/{business}/voice-calls/trigger"
+    config = VoiceSettings(
+        business_id=business, owner_phone="+919999999999", agent_phone="+918888888888",
+        org_id="test-org", workspace_id="test-workspace", app_id="test-agent",
+        app_version=1, connection_id="test-connection", api_key="synthetic",
+        callback_url="https://api.example.test/api/v1/voice/sarvam/callback", callback_secret="a" * 48,
+    )
+    monkeypatch.setattr(VoiceSettings, "from_environment", lambda: config)
+    dial = Mock(side_effect=["manual-morning", "manual-evening"])
+    monkeypatch.setattr(worker, "place_call", dial)
+    app.dependency_overrides[current_user] = lambda: outsider
+    assert api.post(path, json={"slot": "morning"}).status_code == 403
+    app.dependency_overrides[current_user] = lambda: owner
+    monkeypatch.setenv("VOICE_STANDUP_ENABLED", "false")
+    assert api.post(path, json={"slot": "morning"}).status_code == 503
+    monkeypatch.setenv("VOICE_STANDUP_ENABLED", "true")
+    morning = api.post(path, json={"slot": "morning"})
+    assert morning.status_code == 202, morning.text
+    assert morning.json()["status"] == "submitted"
+    assert api.post(path, json={"slot": "morning"}).status_code == 409
+    app.dependency_overrides[current_user] = lambda: admin
+    assert api.post(path, json={"slot": "evening"}).status_code == 202
+    assert api.post(path, json={"slot": "invalid"}).status_code == 422
+    assert dial.call_count == 2
+    assert {row["slot"] for row in api.get(path.removesuffix("/trigger")).json()} == {"morning", "evening"}
+    assert not worker.run_due_call(config, datetime.combine(datetime.now(worker.INDIA).date(), config.morning_time, worker.INDIA))
+    assert dial.call_count == 2

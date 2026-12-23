@@ -26,31 +26,29 @@ def due_slot(config, now):
     return None
 
 
-def prepare_call(config, call_date, slot):
+def prepare_call(cursor, config, call_date, slot):
     business = str(config.business_id)
-    with get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
-        cursor.execute("""
-            INSERT INTO mg_private.voice_standup_calls
-                (business_id, call_date, slot, app_id, app_version, status)
-            VALUES (%s, %s, %s, %s, %s, 'dispatching')
-            ON CONFLICT (business_id, call_date, slot) DO NOTHING
-            RETURNING *
-        """, (business, call_date, slot, config.app_id, config.app_version))
-        call = cursor.fetchone()
-        if not call:
-            return None
+    cursor.execute("""
+        INSERT INTO mg_private.voice_standup_calls
+            (business_id, call_date, slot, app_id, app_version, status)
+        VALUES (%s, %s, %s, %s, %s, 'dispatching')
+        ON CONFLICT (business_id, call_date, slot) DO NOTHING
+        RETURNING *
+    """, (business, call_date, slot, config.app_id, config.app_version))
+    call = cursor.fetchone()
+    if not call:
+        return None
 
-        transaction_refs = {}
-        briefing, questions = build_briefing(cursor, business, call_date, slot, transaction_refs)
-        cursor.execute("""
-            UPDATE mg_private.voice_standup_calls
-            SET questions=%s, new_clients_due=%s, transaction_refs=%s WHERE id=%s
-        """, (Json([
-            {key: question[key] for key in ("id", "position", "updated_at", "transaction_id", "transaction_updated_at", "payment_reference", "field_name")}
-            for question in questions
-        ]), briefing["new_clients_due"], Json(transaction_refs), call["id"]))
-        return call, briefing
-
+    transaction_refs = {}
+    briefing, questions = build_briefing(cursor, business, call_date, slot, transaction_refs)
+    cursor.execute("""
+        UPDATE mg_private.voice_standup_calls
+        SET questions=%s, new_clients_due=%s, transaction_refs=%s WHERE id=%s
+    """, (Json([
+        {key: question[key] for key in ("id", "position", "updated_at", "transaction_id", "transaction_updated_at", "payment_reference", "field_name")}
+        for question in questions
+    ]), briefing["new_clients_due"], Json(transaction_refs), call["id"]))
+    return call, briefing
 
 def record_dispatch(call_id, status, attempt_id=None):
     with get_connection() as conn, conn.cursor() as cursor:
@@ -72,21 +70,28 @@ def run_due_call(config, now):
     due = due_slot(config, now)
     if due is None:
         return False
-    prepared = prepare_call(config, *due)
+    with get_connection() as conn, conn.cursor(cursor_factory=RealDictCursor) as cursor:
+        prepared = prepare_call(cursor, config, *due)
     if prepared is None:
         return False
-    call, briefing = prepared
+    dispatch_call(config, *prepared)
+    return True
+
+
+def dispatch_call(config, call, briefing):
     try:
         attempt_id = place_call(config, call, briefing)
     except HTTPError as error:
-        # A rejected request is definite. Rate limits and server errors may be ambiguous.
         code = error.response.status_code if error.response is not None else 0
-        record_dispatch(call["id"], "failed" if code in {400, 401, 403, 404, 422} else "unknown")
+        status = "failed" if code in {400, 401, 403, 404, 422} else "unknown"
+        record_dispatch(call["id"], status)
     except Exception:
-        record_dispatch(call["id"], "unknown")
+        status = "unknown"
+        record_dispatch(call["id"], status)
     else:
-        record_dispatch(call["id"], "submitted", attempt_id)
-    return True
+        status = "submitted"
+        record_dispatch(call["id"], status, attempt_id)
+    return status
 
 
 async def process_voice_calls(stop, config):
