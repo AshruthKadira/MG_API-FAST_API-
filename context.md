@@ -6,7 +6,7 @@
 
 **Status:** Architecture, local implementation evidence and release plan. Hosted verification is tracked separately.
 
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-27
 
 ---
 
@@ -63,7 +63,7 @@ The website is for daily operations, not deep business analytics. Advanced repor
 | Receipt extraction | Existing Azure OCR-based workflow; preserve and regression-test current request/response contracts and extraction logic |
 | Database | Supabase-hosted PostgreSQL; existing production `public.transactions_live` table |
 | Local decision model | Laya server running on an Acer laptop with Lubuntu, 6 GB RAM and a low-powered dual-core processor |
-| Frontend | Angular preview and authenticated live modes. Live screens cover clients, projects, workforce, attendance, vendors, events, reminders, documents, categories, ledger review, agent questions and audit history. Home provides navigation. |
+| Frontend | Angular preview and authenticated live modes. Live screens cover clients, projects, workforce, attendance, vendors, events, reminders, documents, categories, ledger review, agent questions and audit history. Home provides navigation. A Business Metrics screen is prepared for review. |
 | Authentication | Supabase JWT verification and the active membership profile endpoint work in local tests. Angular includes a recovery flow. Hosted verification, recovery email delivery and user provisioning remain pending. |
 | File storage | Private Azure Blob for receipts, documents and transaction attachments. Database queues persist bytes until delivery. Hosted access and recovery rehearsal remain pending. |
 | Deep analytics | Power BI planned for a later phase |
@@ -328,7 +328,7 @@ A category identifies payment purpose and required entity links. The database en
 | sent_from | text |
 | utr | text |
 | receiver_phone_number | text |
-| amount | numeric |
+| amount | numeric(12,2), confirmed in production on 2026-12-27 |
 | upi_method | text |
 | confidence | numeric |
 | created_at | timestamp without time zone (default CURRENT_TIMESTAMP) |
@@ -667,6 +667,8 @@ The live Projects directory uses In Progress and Completed as its stage filters,
 
 Desktop-first, mobile-friendly operations application. Use simple UI for the owner, searchable selectors and verified aliases. Maintain an operational home dashboard rather than replicating Power BI.
 
+The authenticated Business Metrics screen is linked from the workspace and Home. It displays the three North Stars, recorded net cash movement, and financial, leading, lagging and long-term strategic definitions with a business selector and month, quarter and calendar-year-to-date reporting periods. Formula and source details explain unavailable figures. The metrics screen keeps a measured zero distinct from a missing source or dates. It awaits release with the corresponding API.
+
 The live operations and directory screens use a shared Material Symbols directive for labeled actions, search and filters, the project map link, and ledger direction and review states. Icons supplement the visible labels and are hidden from assistive technology. Transaction arrows follow the Home Dashboard convention, and the context badges distinguish pending, partial and complete records.
 
 The signed-in workspace provides quiet browser-generated feedback for navigation and tab switches and for icon actions. Sound starts on user interaction, and the header toggle persists the preference in the current browser. Disabled controls and reselecting the active tab are silent.
@@ -679,6 +681,7 @@ The live UI decluttering pass is implemented locally in the designated frontend 
 |---|---|
 | Login and settings | Supabase Auth, role-aware navigation, secure session handling |
 | Home | Today's cash flow, active clients/projects/workforce, outstanding attention items, recent events |
+| Business Metrics | North Stars, reported cash movement, on-time rates and business metric definitions |
 | Cash Flow | All transactions, Money In, Money Out, manual entries, filters and transaction details |
 | Needs Context | Pending/partial/needs_review/failed transactions, missing applicable fields, original message, model confidence where available, confirm/save/reclassify |
 | Clients | Active/past directory, contact details, aliases, projects and transaction history |
@@ -729,6 +732,8 @@ Keep existing OCR/ingestion endpoints compatible. Add new versioned APIs for bus
 Use FastAPI OpenAPI as the contract for Angular; consider generating typed TypeScript clients. Enforce authorization on the backend for every resource. Do not treat Angular guards as a security boundary.
 
 The authenticated API is scoped under `/api/v1/businesses/{business_id}`. See OpenAPI for the dashboard, directory, attendance, assignment, profile, category, event, participant, reminder, ledger, file and clarification routes. `GET /dashboard` returns live metrics, chart buckets, active project summaries and today's events for the selected business. `PATCH /transactions/{integer_id}` updates only context. Web users and future agents submit answers to `POST /clarifications/{id}/resolve`. Audit history is read-only. Every operation verifies active membership within its database transaction.
+
+`GET /dashboard/metrics?period=month|quarter|year` supplies the Business Metrics screen with membership-scoped formulas, source requirements, value states, India-local period bounds and the supported calculations. The period ends on the current India business date. The existing dashboard contract stays compatible.
 
 ### Daily voice standups
 
@@ -933,6 +938,25 @@ The standup implementation and approved, locally implemented structured writes a
 ### Power BI
 
 Connect Power BI to PostgreSQL through a dedicated read-only reporting role and controlled reporting views. Planned deep analysis: cash flow trends, project profitability, expense categories, contractor dues, workforce utilization, vendor concentration, client/geographical growth and classification performance. Separate cash flow from actual accounting profit; reliable profitability requires complete cost/revenue allocation, historical reconciliation and handling of shared costs.
+
+#### Business metric schema readiness
+
+The 2026-12-27 production catalog review confirmed that the application has exact-decimal cash amounts and project values, typed project and milestone dates, dated attendance and assignments, and business-scoped relationships between the ledger, projects and clients. The application schemas inspected had no reporting views for the supplied metrics. This was a structure check. Production business records and reporting totals were outside its scope.
+
+| Metric coverage | Existing support and missing inputs |
+|---|---|
+| Operating cash flow | Populate and reconcile dated `transactions_live` amounts and directions across business accounts and cash. Use the existing categories with an approved operating, investing, financing and transfer mapping. The current dashboard totals recorded inflows and outflows by direction. |
+| Milestone completion and project delivery | Milestone due dates and completion timestamps support on-time reporting when completion is recorded as it happens. The deployed trigger records the time the milestone is marked complete and clears it on reopen, so historical imports need a path for actual completion dates. Project stage and expected/actual end dates support delivery reporting if the expected end date retains the committed deadline. Revised deadlines and estimated-versus-actual duration need a preserved plan and separate actual start when applicable. |
+| Project value, repeat purchases and referrals | `projects.final_value` and `client_id` support one finalized contract per project if that business rule holds. Period reporting and multiple contracts need a stable contract ID and finalized date. Repeat rate needs a complete purchase history and a qualifying purchase rule. `clients.source` can capture referrals. Period-based referrals and CAC need a verified first-purchase or acquisition date. |
+| Revenue, profitability and project costs | Company revenue, revenue growth and concentration, gross/net profit and margins, annual net profit, site profit/cost, project margin, cost overrun and profitable projects delivered on time require dated recognized revenue and incurred costs with project/client attribution and GST treatment. Net profit also needs overhead, other income/expenses and income taxes. Include material, labour, contractor, transport and other costs. For cost overrun preserve the original cost budget. For expected profit use estimated revenue and a distinct forecast cost. Define rework as a structured cost classification. The ledger holds one project per cash movement. Shared payments or costs need reconciled allocations, and site metrics assume one project represents one site unless a separate site identifier is introduced. |
+| Receivables and collections | Capture issued invoices, installment due dates where applicable, credit adjustments and dated applications of receipts to invoices or installments. Outstanding balances, collection efficiency and overdue rates need an as-of date and agreed due cohort. `documents` holds file metadata. |
+| Leads and acquisition | Track each lead or opportunity, qualification date and rule, conversion outcome/date and client/project link, expected value and probability with a reporting date. CAC also needs acquisition-tagged expenses and a new-customer cohort. |
+| Workforce and capacity | Attendance can supply worked hours from closed sessions and breaks. Utilization needs productive hours and scheduled available hours. Revenue per employee needs period-average FTE from effective-dated employment and contracted hours. Capacity utilization needs dated assigned and available capacity in the same unit and resource pool. |
+| Satisfaction, capital and strategic metrics | Record survey responses and the satisfaction threshold for CSAT. ROIC needs operating profit, applicable tax and opening/closing or periodic invested capital. CLV and CLV-to-CAC need customer-linked project gross profit, repeat purchase history, a lifetime-project estimate, retention/servicing costs and comparable acquisition costs. Founder dependency needs a record of key decisions and whether founder involvement was required. |
+
+For the three North Star metrics, use reconciled categorized cash entries for operating cash flow, an accounting source for annual net profit, and completed projects with a preserved committed date plus recognized revenue and attributable incurred costs for profitable on-time delivery. Retain `public.transactions_live` as the single cash ledger. Accounting, invoice and allocation records can come from an approved upstream source or a future schema design. The semantic layer should record each metric's grain, source, period and timezone, recognition and due-date rules, GST amounts and recoverability, shared-cost allocation, exclusions, missing values and zero-denominator handling. Keep gross cash amounts available for cash reporting and exclude GST from recognized revenue and recoverable GST from project costs.
+
+The local metric catalog defines all supplied measures and computes on-time milestone and delivery rates using current recorded dates. The milestone denominator counts noncancelled milestones due in the period, including unfinished ones. The delivery denominator uses completed projects with an actual end date in the period, withholds the rate when a cohort record lacks its expected date, and discloses completed projects with no actual end date. Both rates return no value for an empty cohort. A separate recorded cash movement figure sums dated, usable money in and money out before operating classification. The North Stars and measures that need further source data, confirmed period or qualification rules, or an approved cash category mapping retain an unavailable state.
 
 ### Sellbird outreach evaluation
 
@@ -1736,3 +1760,24 @@ Copy this template for each task or coherent set of changes. Use `None` or `Not 
 ### 2026-12-24 — Verify manual standup pull requests
 
 - Confirmed [backend PR #7](https://github.com/AshruthKadira/MG_API-FAST_API-/pull/7) and [frontend PR #8](https://github.com/AshruthKadira/MG-OS-FRONTEND/pull/8) are open against main, with five and four changed files respectively. Updated this log with review links. No new source changes, test reruns or production operations.
+
+### 2026-12-27 — Check production schema readiness for business metrics
+
+- **Status and scope.** Completed a read-only structure assessment against the owner's financial, leading, lagging, strategic and North Star formulas. Updated `context.md` Sections 5.7, 16 and 19. The existing last-updated date already matches this review.
+- **Findings.** The current schema can hold core cash and project operations inputs. The primary gaps are dated accounting and invoice facts, cost attribution and baselines, and structured capture of opportunity, workforce capacity, feedback and decision history. The existing ledger remains the source for cash movements. Reporting rules and source selection are proposals awaiting business confirmation and source-data review.
+- **Validation.** Queried production PostgreSQL catalogs for the application table inventory, column types, relevant foreign keys and the milestone completion trigger. Cross-checked them against the checked-in migrations, current dashboard and ledger source, project and workforce schemas and existing directory tests. Production business rows were outside the requested check. Application tests were outside this documentation change.
+- **Database/API and release impact.** Production metadata reads and repository documentation only. No migrations, application changes, data writes or deployment.
+- **Remaining work.** Gather the confirmed source data and match it to the required business records before approving new tables, imports, views or metric definitions. Confirm time baselines, GST treatment, expense and receipt allocations, operating cash classifications and reporting periods.
+
+### 2026-12-27 — Implement the Business Metrics workspace
+
+- **Status and decision.** Implemented locally. Give the three North Stars the first section, with a separate recorded net cash movement measure and a browsable catalog of the 35 financial, leading, lagging and strategic definitions. Use current-month, quarter and calendar-year-to-date cutoffs in Asia/Kolkata. Display actual on-time rates where recorded dates support them. Display missing-source, missing-date and empty-period states explicitly.
+- **Files.** Added `app/modules/dashboard/metrics.py` for the definition catalog and read-only calculations, extended `app/modules/dashboard/router.py` with the authorized metrics endpoint, and extended `tests/test_directories.py` with database and API coverage. In the designated Angular checkout, added `src/app/features/metrics/live.ts` and `live.html`, linked the page via `src/app/routes.ts`, `src/app/shared/workspace-frame.ts` and `src/app/features/home/live.html`, and added a regression to `tests/operations.spec.ts`. Updated Sections 2, 10, 11, 16 and 19 of `context.md`. Local visual checks are under the ignored `.local-dev/ui-review/business-metrics/` directory.
+- **Database and API impact.** Additive authenticated `GET /api/v1/businesses/{business_id}/dashboard/metrics`. The query uses the existing membership scope, ledger, milestones and projects. There is no migration, production database access, ingestion change or third-party data connection in this task.
+- **Validation.** All 44 backend tests passed on disposable local PostgreSQL with the existing HTTP 413 deprecation warning. All 31 Angular Playwright tests passed, the focused metrics regression passed again after the final mobile refinement, and the final production build passed. Signed in through local Supabase in Edge, followed the Home link, verified the real FastAPI response, opened definitions and inspected the desktop and mobile renders in light and dark mode. Used the project Edge runtime after the in-app Browser connection was unavailable. Both repository diff checks passed. The isolated preview is running at `http://127.0.0.1:8010/metrics` with voice dialing disabled.
+- **Remaining work.** Release the paired backend and frontend changes when authorized. Connect the approved accounting, receivable and operational source data and agree the operating cash mapping and historical project baselines before enabling the remaining calculations. The three North Star values remain unavailable until those dependencies are met. No commit, push or deployment was performed.
+
+### 2026-12-27 — Prepare Business Metrics pull requests
+
+- The owner authorized separate backend and frontend pull requests. Prepared `feat/business-metrics` from each repository's current `main`, carrying over the tested metrics implementation and, in the backend, the relevant `context.md` sections. The existing source trees on both branches matched the respective `main` baselines before applying the metrics changes. Unrelated local files and documentation edits are outside these PRs.
+- The earlier 44 backend tests, 31 frontend browser tests, focused metrics rerun, production build and local integration check cover the implementation. The pull request checks will validate the review branches. There is no additional application change, schema migration or production data change from preparing the PRs. Release the backend before the frontend.
