@@ -63,7 +63,7 @@ The website is for daily operations, not deep business analytics. Advanced repor
 | Receipt extraction | Existing Azure OCR-based workflow; preserve and regression-test current request/response contracts and extraction logic |
 | Database | Supabase-hosted PostgreSQL; existing production `public.transactions_live` table |
 | Local decision model | Laya server running on an Acer laptop with Lubuntu, 6 GB RAM and a low-powered dual-core processor |
-| Frontend | Angular preview and authenticated live modes. Live screens cover clients, projects, workforce, attendance, vendors, events, reminders, documents, categories, ledger review, agent questions and audit history. Home provides navigation. A Business Metrics screen is prepared for review. |
+| Frontend | Angular preview and authenticated live modes. Live screens cover clients, projects, workforce, attendance, vendors, events, reminders, documents, categories, ledger review, agent questions and audit history. Home provides navigation. The Business Metrics screen is under review. |
 | Authentication | Supabase JWT verification and the active membership profile endpoint work in local tests. Angular includes a recovery flow. Hosted verification, recovery email delivery and user provisioning remain pending. |
 | File storage | Private Azure Blob for receipts, documents and transaction attachments. Database queues persist bytes until delivery. Hosted access and recovery rehearsal remain pending. |
 | Deep analytics | Power BI planned for a later phase |
@@ -667,7 +667,7 @@ The live Projects directory uses In Progress and Completed as its stage filters,
 
 Desktop-first, mobile-friendly operations application. Use simple UI for the owner, searchable selectors and verified aliases. Maintain an operational home dashboard rather than replicating Power BI.
 
-The authenticated Business Metrics screen is linked from the workspace and Home. It displays the three North Stars, recorded net cash movement, and financial, leading, lagging and long-term strategic definitions with a business selector and month, quarter and calendar-year-to-date reporting periods. Formula and source details explain unavailable figures. The metrics screen keeps a measured zero distinct from a missing source or dates. It awaits release with the corresponding API.
+The authenticated Business Metrics screen is linked from the workspace and Home. It displays the three North Stars, recorded net cash movement, and financial, leading, lagging and long-term strategic definitions with a business selector and month, quarter and calendar-year-to-date reporting periods. Formula and source details explain unavailable figures. The metrics screen keeps a measured zero distinct from a missing source or dates. The frontend and API are under review. Release the API before the screen.
 
 The live operations and directory screens use a shared Material Symbols directive for labeled actions, search and filters, the project map link, and ledger direction and review states. Icons supplement the visible labels and are hidden from assistive technology. Transaction arrows follow the Home Dashboard convention, and the context badges distinguish pending, partial and complete records.
 
@@ -1781,3 +1781,8 @@ Copy this template for each task or coherent set of changes. Use `None` or `Not 
 
 - The owner authorized separate backend and frontend pull requests. Prepared `feat/business-metrics` from each repository's current `main`, carrying over the tested metrics implementation and, in the backend, the relevant `context.md` sections. The existing source trees on both branches matched the respective `main` baselines before applying the metrics changes. Unrelated local files and documentation edits are outside these PRs.
 - The earlier 44 backend tests, 31 frontend browser tests, focused metrics rerun, production build and local integration check cover the implementation. The pull request checks will validate the review branches. There is no additional application change, schema migration or production data change from preparing the PRs. Release the backend before the frontend.
+
+### 2026-12-27 — Open the Business Metrics pull requests
+
+- Opened [backend PR #8](https://github.com/AshruthKadira/MG_API-FAST_API-/pull/8) and [frontend PR #9](https://github.com/AshruthKadira/MG-OS-FRONTEND/pull/9) against the corresponding `main` branches at the owner's request. Used isolated worktrees and cross-linked the PRs. Sections 2, 10 and 19 of `context.md` record the review status. Release the API before the UI.
+- GitHub confirmed both PRs were open with the four expected backend files and six expected frontend files. Staged diff checks passed. Prior application validation is recorded above and was carried over on identical source baselines. This publication updates documentation and review branches. No application logic, migrations, production data, merge or deployment changes were made during publication.
