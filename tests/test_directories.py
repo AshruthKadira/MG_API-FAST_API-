@@ -101,6 +101,67 @@ def test_dashboard_uses_business_scoped_records(directories):
     assert data["projects"][0]["received"] == 125
 
 
+def test_business_metrics_use_recorded_dates_and_keep_missing_inputs_unavailable(directories):
+    api, business, other, owner, _, outsider = directories
+    endpoint = f"/api/v1/businesses/{business}/dashboard/metrics?period=year"
+    api.app.dependency_overrides[current_user] = lambda: outsider
+    assert api.get(endpoint).status_code == 403
+
+    api.app.dependency_overrides[current_user] = lambda: owner
+    response = api.get(endpoint)
+    assert response.status_code == 200, response.text
+    empty = response.json()
+    assert empty["recorded_cash"] == {"net": None, "excluded": 0}
+    assert all(metric["value"] is None for metric in empty["north_stars"])
+    assert sum(len(group["metrics"]) for group in empty["groups"]) == 35
+    with db.get_connection() as conn, conn.cursor() as cursor:
+        for account in (business, other):
+            cursor.execute("""
+                INSERT INTO public.clients (business_id, name) VALUES (%s, 'Test client')
+                RETURNING id
+            """, (account,))
+            client, = cursor.fetchone()
+            cursor.execute("""
+                INSERT INTO public.projects
+                    (business_id, client_id, project_code, project_name, project_stage, expected_end_date, actual_end_date)
+                SELECT %s, %s, 'SITE', 'Test site', 'completed', today - 1, today
+                FROM (SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date AS today) AS dates
+                RETURNING id
+            """, (account, client))
+            project, = cursor.fetchone()
+            cursor.execute("""
+                INSERT INTO public.project_milestones (business_id, project_id, title, status, due_date)
+                SELECT %s, %s, states.status, states.status, (now() AT TIME ZONE 'Asia/Kolkata')::date
+                FROM (VALUES ('completed'), ('pending'), ('cancelled')) AS states(status)
+            """, (account, project))
+        cursor.execute("""
+            INSERT INTO public.transactions_live (business_id, transaction_type, amount, date_of_transaction)
+            SELECT %s::uuid, rows.direction, rows.amount, (now() AT TIME ZONE 'Asia/Kolkata')::date + rows.day_offset
+            FROM (VALUES ('money_in', 40.25, 0), ('money_out', 40.25, 0), (NULL, 999, 0),
+                         ('money_in', 100, 1)) AS rows(direction, amount, day_offset)
+            UNION ALL
+            SELECT %s::uuid, 'money_in', 500, (now() AT TIME ZONE 'Asia/Kolkata')::date
+        """, (business, other))
+
+    result = api.get(endpoint)
+    assert result.status_code == 200, result.text
+    report = result.json()
+    values = {metric["id"]: metric for group in report["groups"] for metric in group["metrics"]}
+    assert report["recorded_cash"] == {"net": "0.00", "excluded": 1}
+    assert values["on_time_milestones"]["value"] == 50
+    assert values["on_time_milestones"]["note"] == "1 of 2 on time."
+    assert values["on_time_delivery"]["status"] == "available"
+    assert values["on_time_delivery"]["value"] == 0
+    assert values["operating_cash_flow"]["status"] == "needs_data"
+
+    with db.get_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("UPDATE public.projects SET expected_end_date=NULL WHERE business_id=%s", (business,))
+    updated = api.get(endpoint).json()
+    delivery, = (metric for group in updated["groups"] for metric in group["metrics"] if metric["id"] == "on_time_delivery")
+    assert delivery["status"] == "needs_dates"
+    assert delivery["value"] is None
+
+
 def test_business_crud_and_relationships(directories):
     api, business, other, owner, admin, outsider = directories
     base = f"/api/v1/businesses/{business}"

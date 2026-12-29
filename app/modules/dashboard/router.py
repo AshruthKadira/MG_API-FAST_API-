@@ -5,11 +5,18 @@ from fastapi import APIRouter
 
 from ...core.business_access import business_cursor
 from ..directories.router import User
+from .metrics import MetricsPeriod, business_metrics
 
 
 router = APIRouter(prefix="/api/v1/businesses/{business_id}/dashboard", tags=["dashboard"])
 Period = Literal["day", "week", "month", "quarter"]
 PERIOD_STEPS = {"day": "1 day", "week": "1 week", "month": "1 month", "quarter": "3 months"}
+
+
+@router.get("/metrics")
+def metrics(business_id: UUID, user_id: User, period: MetricsPeriod = "month"):
+    with business_cursor(business_id, user_id) as cursor:
+        return business_metrics(cursor, business_id, period)
 
 
 @router.get("")
